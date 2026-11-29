@@ -109,9 +109,11 @@ async def on_startup():
 
 import driver_api  # noqa: E402
 import partner_api  # noqa: E402
+import service_api  # noqa: E402
 
 app.include_router(partner_api.router)
 app.include_router(driver_api.router)
+app.include_router(service_api.router)
 
 
 @app.get("/api/health")
