@@ -11,6 +11,7 @@ the door stays shut.
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
 from datetime import date as date_cls, timedelta
@@ -59,8 +60,8 @@ async def production(node_id: str, cfg: dict, today: str) -> dict:
     monday = t - timedelta(days=t.weekday())
     prev_month = (t.replace(day=1) - timedelta(days=1)).isoformat()[:7]
     days: list[dict] = []
-    for month in (prev_month, today[:7]):
-        rep = await reports.node_daily(node_id, cfg, month, include_cost=False)
+    for rep in await asyncio.gather(*(reports.node_daily(node_id, cfg, m, include_cost=False)
+                                      for m in (prev_month, today[:7]))):
         for w in rep["weeks"]:
             days.extend(w["days"])
     days = [d for d in days if d["date"] <= today]
@@ -98,15 +99,16 @@ async def node_summary(slug: str, x_service_key: str | None = Header(default=Non
             "_tiles": t,
         }
 
-    today_m, week_m, month_m = await money("today"), await money("week"), await money("month")
+    # The three parts do not depend on each other, and each is a string of
+    # database reads: run them side by side so the caller waits once, not three times.
+    week_m, month_m, prod = await asyncio.gather(money("week"), money("month"), production(node_id, cfg, today))
     now = month_m.pop("_tiles")
-    for m in (today_m, week_m):
-        m.pop("_tiles")
+    week_m.pop("_tiles")
     return {
         "node": {"slug": slug, "node_id": node_id, "name": node.get("name")},
         "as_of": today,
-        "production": await production(node_id, cfg, today),
-        "money": {"today": today_m, "week": week_m, "month": month_m},
+        "production": prod,
+        "money": {"week": week_m, "month": month_m},
         # Standing positions, the same whatever the period.
         "open": {
             "quotes": now["quotes"],
