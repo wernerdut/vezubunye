@@ -2220,3 +2220,17 @@ async def test_use_customer_credit_on_an_invoice(client):
     notify._transport = None
     os.environ.pop("RESEND_API_KEY", None)
     await db.node_config().update_one({"node_id": "makulu"}, {"$set": {"payment_notify_emails": [], "accounts_notify_emails": []}})
+
+
+async def test_pierre_goes_onto_the_accounts_email_list_once(client):
+    """Werner, 30 Nov 2026: "just add pierre". The one-off puts him on Makulu's accounts list and
+    keeps whoever is already there."""
+    import cleanup
+    await db.node_config().update_one({"node_id": "makulu"}, {"$set": {"accounts_notify_emails": ["books@example.test"]}})
+    r = await cleanup.accounts_email("makx", "Pierre@FenixRising.co.za")
+    assert r["after"] == ["books@example.test", "pierre@fenixrising.co.za"]
+    assert (await cleanup.accounts_email("makx", "pierre@fenixrising.co.za"))["after"] == r["after"]      # not twice
+    cfg = await db.node_config().find_one({"node_id": "makulu"})
+    assert cfg["accounts_notify_emails"] == r["after"]
+    assert (await cleanup.accounts_email("nosuch", "x@example.test")) == {"skipped": "no node nosuch"}
+    await db.node_config().update_one({"node_id": "makulu"}, {"$set": {"accounts_notify_emails": []}})

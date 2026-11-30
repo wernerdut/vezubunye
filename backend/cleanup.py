@@ -455,10 +455,39 @@ async def xero_look(slug: str = "makx") -> dict:
     return {"org": c.get("org_name"), "send_as": (c.get("settings") or {}).get("post_status"), "invoices": rows}
 
 
+ACCOUNTS_EMAIL = {"key": "accounts-email-pierre-makx-v1", "slug": "makx", "email": "pierre@fenixrising.co.za"}
+
+
+async def accounts_email(slug: str, email: str) -> dict:
+    """Werner, 30 Nov 2026: "just add pierre". Pierre goes onto Makulu's accounts email list (the
+    list that gets only what needs an entry in the books, such as a credit used on an invoice).
+    Once: whoever else is on the list stays, and a later change in Settings is not undone."""
+    node = await db.nodes().find_one({"slug": slug})
+    if not node:
+        return {"skipped": f"no node {slug}"}
+    cfg = await db.node_config().find_one({"node_id": node["node_id"]}) or {}
+    before = cfg.get("accounts_notify_emails") or []
+    after = list(dict.fromkeys([*before, email.strip().lower()]))
+    if after != before:
+        await db.node_config().update_one({"node_id": node["node_id"]}, {"$set": {
+            "accounts_notify_emails": after, "updated_at": datetime.utcnow()}})
+        await audit.log(SYSTEM, node["node_id"], "update", "node_config", cfg.get("_id"),
+                        before={"accounts_notify_emails": before}, after={"accounts_notify_emails": after})
+    return {"before": before, "after": after, "payment_list": cfg.get("payment_notify_emails") or []}
+
+
 async def background():
     """Slow one-offs (calls to Xero per invoice, voids with their sweeps) run after startup, so
     the health check is not held up: doing them inside startup failed a deploy on 13 Nov 2026
     and again on 16 Nov 2026."""
+    try:
+        if not await backups().find_one({"_id": ACCOUNTS_EMAIL["key"]}):
+            r = await accounts_email(ACCOUNTS_EMAIL["slug"], ACCOUNTS_EMAIL["email"])
+            if "after" in r:
+                await backups().insert_one({"_id": ACCOUNTS_EMAIL["key"], "at": datetime.utcnow(), "summary": r, "docs": {}})
+            print(f"cleanup background: {{'accounts_email': {r}}}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"cleanup background: accounts_email failed: {str(getattr(e, 'message', e))[:300]}", flush=True)
     key = "xero-accounts-makx-v2"
     try:
         if not await backups().find_one({"_id": key}):
