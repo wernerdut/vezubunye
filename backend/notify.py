@@ -156,6 +156,46 @@ async def order_accepted(order_id: str) -> dict:
     return await send(node, to, subject, text, body)
 
 
+async def credit_used(node_id: str, customer_id: str, used: dict, user: dict) -> dict:
+    """Credit a customer already had was put onto an invoice (Use credit, 30 Nov 2026). Werner:
+    "How does Pierre know about the overpayment applied and to what invoice?" The people who get
+    the payment emails are told which money went onto which invoice, because payments are not sent
+    to Xero: the same overpayment still has to be applied to the same invoice there."""
+    cfg = await db.node_config().find_one({"node_id": node_id}) or {}
+    node = await db.nodes().find_one({"node_id": node_id})
+    to = recipients(cfg)
+    if not to or not node:
+        return {"sent": False, "error": "No one to send to"}
+    cust = await db.customers().find_one({"_id": customer_id}) or {}
+    who = cust.get("name") or "a customer"
+    money = partner_pdf.money
+    onto = ", ".join(f"{i['number']} {money(i['amount'])}" for i in used.get("invoices") or [])
+    frm = []
+    async for p in db.payments().find({"_id": {"$in": used.get("payment_ids") or []}}).sort("date", 1):
+        ref = f", reference {p['reference']}" if p.get("reference") else ""
+        frm.append(f"{_method(p)} of {money(p['amount'])} on {p.get('date')}{ref}")
+    by = user.get("name") or user.get("email") or ""
+    subject = f"Credit used: {who}, {money(used['used'])} onto {', '.join(i['number'] for i in used.get('invoices') or [])}"
+    lines = [("Customer", who), ("Credit used", money(used["used"])), ("Onto", onto),
+             ("From the payment", "; ".join(frm)), ("Credit left", money(used.get("credit_left") or 0)), ("By", by)]
+    todo = "No new money came in. In Xero, apply the same overpayment to the same invoice so Xero and MakX agree."
+    link = f"{yoco.app_host(node)}/customers/{customer_id}"
+    biz = (node.get("branding") or {}).get("display_name") or node["name"]
+    text = (f"Money this customer had already paid was put onto an invoice.\n\n"
+            + "\n".join(f"{k}: {v}" for k, v in lines) + f"\n\n{todo}\n\nOpen in MakX: {link}\n\n{biz}")
+    rows = "".join(f"<tr><td style='padding:4px 12px 4px 0;color:#667'>{html.escape(k)}</td>"
+                   f"<td style='padding:4px 0;font-weight:600'>{html.escape(str(v))}</td></tr>" for k, v in lines)
+    body = (f"<div style='font-family:Arial,sans-serif;font-size:15px;color:#0A252D'>"
+            f"<h2 style='margin:0 0 12px'>Credit used: {html.escape(who)}</h2>"
+            f"<p>Money this customer had already paid was put onto an invoice.</p>"
+            f"<table style='border-collapse:collapse'>{rows}</table>"
+            f"<p style='margin:16px 0;padding:10px 12px;background:#FFF6E0;border-radius:6px'>{html.escape(todo)}</p>"
+            f"<p style='margin:20px 0'><a href='{link}' style='background:#11845A;color:#fff;padding:10px 16px;"
+            f"border-radius:6px;text-decoration:none;font-weight:600'>Open in MakX</a></p>"
+            f"<p style='color:#667;font-size:13px'>{html.escape(biz)}</p></div>")
+    return await send(node, to, subject, text, body)
+
+
 def recipients(cfg: dict) -> list[str]:
     return [e.strip() for e in cfg.get("payment_notify_emails") or [] if e and "@" in e]
 

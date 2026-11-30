@@ -1209,6 +1209,11 @@ async def use_customer_credit(customer_id: str, payload: dict, user: dict = Depe
     out = await commerce.use_credit(node["node_id"], customer_id, user, payload.get("allocations"))
     for pid in out["payment_ids"]:
         await _xero_payment(node["node_id"], pid)
+    try:        # tell the people who get the payment emails which money went onto which invoice
+        import notify
+        out["email"] = await notify.credit_used(node["node_id"], customer_id, out, user)
+    except Exception as e:  # noqa: BLE001
+        out["email"] = {"sent": False, "error": str(e)[:200]}
     return out
 
 

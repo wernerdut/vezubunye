@@ -2109,6 +2109,16 @@ async def test_use_customer_credit_on_an_invoice(client):
     sits on no invoice goes onto open invoices, oldest first or as chosen. No new payment is made,
     the same money is never counted twice, and the flag that said it was waiting is closed."""
     c = client
+    import notify
+    sent = []
+
+    def resend(req):
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"id": "em_credit"})
+    notify._transport = httpx.MockTransport(resend)
+    os.environ["RESEND_API_KEY"] = "re_test"
+    await db.node_config().update_one({"node_id": "makulu"}, {"$set": {
+        "payment_notify_emails": ["pierre@example.test"], "payment_notify_since": datetime.utcnow()}})
     cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={
         "name": "Credit Use Test", "phone": "082 555 0558"}))
     cid = cust["_id"]
@@ -2154,6 +2164,13 @@ async def test_use_customer_credit_on_an_invoice(client):
     out = await ok(await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"],
                                 json={"allocations": [{"invoice_id": inv2["_id"], "amount": 200}]}))
     assert out["used"] == 200 and out["credit_left"] == 300
+    # Werner: "How does Pierre know about the overpayment applied and to what invoice?" By email.
+    assert out["email"]["sent"]
+    mail = [m for m in sent if m["subject"].startswith("Credit used")][-1]
+    assert mail["to"] == ["pierre@example.test"] and "Credit Use Test" in mail["subject"] and inv2["display_number"] in mail["subject"]
+    for part in ("Credit used: R200.00", f"Onto: {inv2['display_number']} R200.00", "reference CREDIT-TEST-1",
+                 "Credit left: R300.00", "apply the same overpayment to the same invoice"):
+        assert part in mail["text"], (part, mail["text"])
     a1 = await aging()
     assert a1["credit"] == 300 and a1["balance"] == round(inv2["total"] - 200, 2)
     assert await db.flags().count_documents({"type": "payment_unallocated", "status": "open", "references.payment_id": pay["_id"]}) == 1
@@ -2191,3 +2208,5 @@ async def test_use_customer_credit_on_an_invoice(client):
     assert out["used"] == 400 and out["invoices"][0]["number"] == i2["display_number"]
     assert (await db.flags().find_one({"_id": rf["_id"]}))["status"] == "resolved"
     assert (await db.invoices().find_one({"_id": inv2["_id"]}))["amount_paid"] == 900
+    notify._transport = None
+    os.environ.pop("RESEND_API_KEY", None)
