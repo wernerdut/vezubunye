@@ -2279,6 +2279,7 @@ async def test_note_on_the_delivery_note(client):
     assert dn2["note"] == "" and "NOTE" not in pdf_text((await c.get(f"/api/p/deliveries/{dn2['_id']}/pdf", headers=S["mx"])).content)
     assert (await c.put("/api/p/deliveries/nosuch/note", headers=S["mx"], json={"note": "x"})).status_code == 404
 
-    # the read-only look at credit runs and changes nothing
+    # the read-only look at one customer's money runs and changes nothing
     n = await db.payments().count_documents({})
-    assert isinstance(await cleanup.credit_look("makx"), list) and await db.payments().count_documents({}) == n
+    look = await cleanup.customer_money_look(cust["_id"])
+    assert look["invoices"][0]["number"] == inv["display_number"] and look["payments"] and await db.payments().count_documents({}) == n
