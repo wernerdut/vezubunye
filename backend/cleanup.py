@@ -455,25 +455,10 @@ async def xero_look(slug: str = "makx") -> dict:
     return {"org": c.get("org_name"), "send_as": (c.get("settings") or {}).get("post_status"), "invoices": rows}
 
 
-async def payment_email_list(slug: str = "makx") -> dict:
-    """Read only: who gets the payment emails (and so the Credit used email), and whether email
-    can be sent at all. Werner, 30 Nov 2026: "check pierre is in email list for this". Changes nothing."""
-    import notify
-    node = await db.nodes().find_one({"slug": slug})
-    if not node:
-        return {"skipped": f"no node {slug}"}
-    cfg = await db.node_config().find_one({"node_id": node["node_id"]}) or {}
-    return {"to": notify.recipients(cfg), "sender": notify.sender(node), "resend_key": bool(notify.api_key())}
-
-
 async def background():
     """Slow one-offs (calls to Xero per invoice, voids with their sweeps) run after startup, so
     the health check is not held up: doing them inside startup failed a deploy on 13 Nov 2026
     and again on 16 Nov 2026."""
-    try:
-        print(f"cleanup background: {{'payment_email_list': {await payment_email_list()}}}", flush=True)
-    except Exception as e:  # noqa: BLE001
-        print(f"cleanup background: payment_email_list failed: {str(getattr(e, 'message', e))[:300]}", flush=True)
     key = "xero-accounts-makx-v2"
     try:
         if not await backups().find_one({"_id": key}):
