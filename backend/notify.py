@@ -163,7 +163,7 @@ async def credit_used(node_id: str, customer_id: str, used: dict, user: dict) ->
     to Xero: the same overpayment still has to be applied to the same invoice there."""
     cfg = await db.node_config().find_one({"node_id": node_id}) or {}
     node = await db.nodes().find_one({"node_id": node_id})
-    to = recipients(cfg)
+    to = accounts_recipients(cfg)
     if not to or not node:
         return {"sent": False, "error": "No one to send to"}
     cust = await db.customers().find_one({"_id": customer_id}) or {}
@@ -198,6 +198,13 @@ async def credit_used(node_id: str, customer_id: str, used: dict, user: dict) ->
 
 def recipients(cfg: dict) -> list[str]:
     return [e.strip() for e in cfg.get("payment_notify_emails") or [] if e and "@" in e]
+
+
+def accounts_recipients(cfg: dict) -> list[str]:
+    """Who is told when something needs an entry in the books (a credit used on an invoice): the
+    accounts list. It is a list of its own so the bookkeeper is not sent every payment email
+    (Werner, 30 Nov 2026). With no one on it, the payment list is told, so it is never lost."""
+    return [e.strip() for e in cfg.get("accounts_notify_emails") or [] if e and "@" in e] or recipients(cfg)
 
 
 async def sweep() -> dict:

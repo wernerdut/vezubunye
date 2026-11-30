@@ -378,9 +378,11 @@ function Yoco() {
 function PaymentEmails() {
   const [n, setN] = useState<any>(null)
   const [list, setList] = useState('')
+  const [acc, setAcc] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
   const a = useAction()
-  useEffect(() => { api.get('/api/p/settings/notifications').then((r) => { setN(r.data); setList(r.data.payment_emails.join(', ')) }) }, [])
+  const show = (d: any) => { setN(d); setList(d.payment_emails.join(', ')); setAcc((d.accounts_emails || []).join(', ')) }
+  useEffect(() => { api.get('/api/p/settings/notifications').then((r) => show(r.data)) }, [])
   if (!n) return null
   return (
     <div className="card mt-4 space-y-3 p-4">
@@ -388,11 +390,16 @@ function PaymentEmails() {
       <p className="text-sm text-gray-600">An email the moment a payment comes in: card, EFT, cash or card machine, with the customer, the proforma or invoice, and what to do next.</p>
       {n.sender && <p className="text-xs text-gray-500">Sent from {n.sender}{n.ready ? '' : ' (email is not switched on on the server yet)'}</p>}
       <Field label="Send to (separate addresses with commas)"><input className="input" value={list} onChange={(e) => setList(e.target.value)} placeholder="steven@makulutanks.co.za" /></Field>
+      <div className="border-t pt-3">
+        <div className="font-bold">Accounts emails</div>
+        <p className="mb-2 text-sm text-gray-600">For the bookkeeper. Not every payment: only when something needs an entry in the books, such as a customer's credit used on an invoice. Left empty, these go to the payment list above.</p>
+        <Field label="Send to (separate addresses with commas)"><input className="input" value={acc} onChange={(e) => setAcc(e.target.value)} placeholder="accounts@makulutanks.co.za" /></Field>
+      </div>
       <ErrorBox msg={a.error} />
       {msg && <p className="text-sm text-emerald-700">{msg}</p>}
       <div className="flex justify-end gap-2">
         <button className="btn-ghost" disabled={a.busy || !n.payment_emails.length} onClick={() => a.run(async () => { setMsg(null); const r = await api.post('/api/p/settings/notifications/test'); setMsg(`Test sent to ${r.data.sent_to.join(', ')}`) }, errMsg)}>Send test email</button>
-        <button className="btn-primary" disabled={a.busy} onClick={() => a.run(async () => { setMsg(null); const r = await api.put('/api/p/settings/notifications', { payment_emails: list }); setN(r.data); setList(r.data.payment_emails.join(', ')); setMsg('Saved') }, errMsg)}>Save</button>
+        <button className="btn-primary" disabled={a.busy} onClick={() => a.run(async () => { setMsg(null); const r = await api.put('/api/p/settings/notifications', { payment_emails: list, accounts_emails: acc }); show(r.data); setMsg('Saved') }, errMsg)}>Save</button>
       </div>
     </div>
   )

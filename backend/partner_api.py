@@ -205,28 +205,40 @@ async def put_config(payload: dict, user: dict = Depends(partner_admin)):
 async def get_notifications(user: dict = Depends(current_partner)):
     import notify
     node, cfg = await ctx(user)
-    return {"payment_emails": cfg.get("payment_notify_emails") or [], "sender": notify.sender(node),
+    return {"payment_emails": cfg.get("payment_notify_emails") or [],
+            "accounts_emails": cfg.get("accounts_notify_emails") or [], "sender": notify.sender(node),
             "ready": bool(notify.api_key()) and bool(notify.sender(node))}
+
+
+def _email_list(raw) -> list[str]:
+    if isinstance(raw, str):
+        raw = raw.replace(";", ",").split(",")
+    emails = list(dict.fromkeys(e.strip().lower() for e in raw or [] if e and e.strip()))
+    bad = [e for e in emails if "@" not in e or "." not in e.split("@")[-1] or " " in e]
+    if bad:
+        raise HTTPException(400, f"Not an email address: {', '.join(bad)}")
+    return emails
 
 
 @router.put("/settings/notifications")
 async def put_notifications(payload: dict, user: dict = Depends(partner_admin)):
-    """Who gets an email when a payment comes in. Turning it on (from no one) starts from now:
-    payments already in the system are not emailed."""
+    """Two lists. Payment emails: who gets an email when a payment comes in; turning it on (from
+    no one) starts from now, payments already in the system are not emailed. Accounts emails
+    (Werner, 30 Nov 2026: Pierre must not get every payment email, "just when credits are applied
+    or other important info"): who is told only when something needs an entry in the books."""
     node, cfg = await ctx(user)
-    raw = payload.get("payment_emails") or []
-    if isinstance(raw, str):
-        raw = raw.replace(";", ",").split(",")
-    emails = list(dict.fromkeys(e.strip().lower() for e in raw if e and e.strip()))
-    bad = [e for e in emails if "@" not in e or "." not in e.split("@")[-1] or " " in e]
-    if bad:
-        raise HTTPException(400, f"Not an email address: {', '.join(bad)}")
-    upd: dict = {"payment_notify_emails": emails, "updated_at": datetime.utcnow()}
-    if emails and not cfg.get("payment_notify_emails"):
-        upd["payment_notify_since"] = datetime.utcnow()
-    await db.node_config().update_one({"node_id": node["node_id"]}, {"$set": upd})
-    await audit.log(user, node["node_id"], "update", "node_config", cfg.get("_id"),
-                    before={"payment_notify_emails": cfg.get("payment_notify_emails")}, after={"payment_notify_emails": emails})
+    upd: dict = {}
+    if "payment_emails" in payload or "accounts_emails" not in payload:
+        emails = _email_list(payload.get("payment_emails"))
+        upd["payment_notify_emails"] = emails
+        if emails and not cfg.get("payment_notify_emails"):
+            upd["payment_notify_since"] = datetime.utcnow()
+    if "accounts_emails" in payload:
+        upd["accounts_notify_emails"] = _email_list(payload.get("accounts_emails"))
+    before = {k: cfg.get(k) for k in ("payment_notify_emails", "accounts_notify_emails") if k in upd}
+    await db.node_config().update_one({"node_id": node["node_id"]}, {"$set": {**upd, "updated_at": datetime.utcnow()}})
+    await audit.log(user, node["node_id"], "update", "node_config", cfg.get("_id"), before=before,
+                    after={k: upd[k] for k in before})
     return await get_notifications(user)
 
 

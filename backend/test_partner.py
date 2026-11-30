@@ -2117,8 +2117,13 @@ async def test_use_customer_credit_on_an_invoice(client):
         return httpx.Response(200, json={"id": "em_credit"})
     notify._transport = httpx.MockTransport(resend)
     os.environ["RESEND_API_KEY"] = "re_test"
-    await db.node_config().update_one({"node_id": "makulu"}, {"$set": {
-        "payment_notify_emails": ["pierre@example.test"], "payment_notify_since": datetime.utcnow()}})
+    # two lists (Werner: Pierre must not get every payment email, only credits and the like)
+    n = await ok(await c.put("/api/p/settings/notifications", headers=S["mx"], json={
+        "payment_emails": "steven@example.test", "accounts_emails": "Pierre@Example.test; pierre@example.test"}))
+    assert n["payment_emails"] == ["steven@example.test"] and n["accounts_emails"] == ["pierre@example.test"]
+    n = await ok(await c.put("/api/p/settings/notifications", headers=S["mx"], json={"accounts_emails": "pierre@example.test"}))
+    assert n["payment_emails"] == ["steven@example.test"]                              # one list saved leaves the other
+    assert (await c.put("/api/p/settings/notifications", headers=S["mx"], json={"accounts_emails": "nope"})).status_code == 400
     cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={
         "name": "Credit Use Test", "phone": "082 555 0558"}))
     cid = cust["_id"]
@@ -2189,6 +2194,7 @@ async def test_use_customer_credit_on_an_invoice(client):
     assert i2["status"] == "part_paid" and i2["amount_paid"] == 500
     f = await db.flags().find_one({"type": "payment_unallocated", "references.payment_id": pay["_id"]})
     assert f["status"] == "resolved" and "Credit of R300.00 used on" in f["resolution_note"]
+    assert not [m for m in sent if "steven@example.test" in m["to"] and m["subject"].startswith("Credit used")]
     r = await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"], json={})
     assert r.status_code == 400 and "no credit" in r.json()["detail"]
 
@@ -2204,9 +2210,13 @@ async def test_use_customer_credit_on_an_invoice(client):
     rf = await db.flags().find_one({"type": "refund_due", "status": "open", "references.order_id": o3["_id"]})
     assert rf
     await db.payments().update_one({"_id": p3["_id"]}, {"$set": {"unallocated": 400}})
+    # with no one on the accounts list the payment list is told, so it is never lost
+    await ok(await c.put("/api/p/settings/notifications", headers=S["mx"], json={"accounts_emails": ""}))
     out = await ok(await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"], json={}))
     assert out["used"] == 400 and out["invoices"][0]["number"] == i2["display_number"]
+    assert [m for m in sent if m["subject"].startswith("Credit used")][-1]["to"] == ["steven@example.test"]
     assert (await db.flags().find_one({"_id": rf["_id"]}))["status"] == "resolved"
     assert (await db.invoices().find_one({"_id": inv2["_id"]}))["amount_paid"] == 900
     notify._transport = None
     os.environ.pop("RESEND_API_KEY", None)
+    await db.node_config().update_one({"node_id": "makulu"}, {"$set": {"payment_notify_emails": [], "accounts_notify_emails": []}})
