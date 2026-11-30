@@ -476,50 +476,6 @@ async def accounts_email(slug: str, email: str) -> dict:
     return {"before": before, "after": after, "payment_list": cfg.get("payment_notify_emails") or []}
 
 
-ACCOUNTS_EMAIL = {"key": "accounts-email-pierre-makx-v1", "slug": "makx", "email": "pierre@fenixrising.co.za"}
-
-
-async def accounts_email(slug: str, email: str) -> dict:
-    """Werner, 30 Nov 2026: "just add pierre". Pierre goes onto Makulu's accounts email list (the
-    list that gets only what needs an entry in the books, such as a credit used on an invoice).
-    Once: whoever else is on the list stays, and a later change in Settings is not undone."""
-    node = await db.nodes().find_one({"slug": slug})
-    if not node:
-        return {"skipped": f"no node {slug}"}
-    cfg = await db.node_config().find_one({"node_id": node["node_id"]}) or {}
-    before = cfg.get("accounts_notify_emails") or []
-    after = list(dict.fromkeys([*before, email.strip().lower()]))
-    if after != before:
-        await db.node_config().update_one({"node_id": node["node_id"]}, {"$set": {
-            "accounts_notify_emails": after, "updated_at": datetime.utcnow()}})
-        await audit.log(SYSTEM, node["node_id"], "update", "node_config", cfg.get("_id"),
-                        before={"accounts_notify_emails": before}, after={"accounts_notify_emails": after})
-    return {"before": before, "after": after, "payment_list": cfg.get("payment_notify_emails") or []}
-
-
-async def customer_money_look(customer_id: str) -> dict:
-    """Read only, no names: one customer's invoices with the payments on each, and the customer's
-    payments. To see whether a credit used here on 30 Nov 2026 and a payment split made in Xero
-    for the same money both stand on one invoice. Changes nothing."""
-    cust = await db.customers().find_one({"_id": customer_id}) or {}
-    out = {"customer": cust.get("ref") or "?", "invoices": [], "payments": []}
-    async for inv in db.invoices().find({"customer_id": customer_id, **corrections.ACTIVE}).sort("date", 1):
-        if inv.get("status") == "paid" and (inv.get("date") or "") < "2026-11-01":
-            continue
-        out["invoices"].append({"number": inv.get("display_number"), "date": inv.get("date"), "total": inv.get("total"),
-                                "paid": inv.get("amount_paid"), "status": inv.get("status")})
-    nums = {i["_id"]: i.get("display_number") async for i in db.invoices().find({"customer_id": customer_id})}
-    async for p in db.payments().find({"customer_id": customer_id, **corrections.ACTIVE}).sort("date", 1):
-        if (p.get("date") or "") < "2026-11-01":
-            continue
-        out["payments"].append({"date": p.get("date"), "method": p.get("method"), "source": p.get("source"),
-                                "status": p.get("status"), "amount": p.get("amount"), "unallocated": p.get("unallocated"),
-                                "on": {nums.get(a["invoice_id"], "?"): a["amount"] for a in p.get("allocations") or []},
-                                "xero_links": sorted(nums.get(k, "?") for k in (p.get("xero_payment_ids") or {})),
-                                "xero_more": bool(p.get("xero_more")), "mismatch": bool(p.get("xero_amount_mismatch"))})
-    return out
-
-
 async def background():
     """Slow one-offs (calls to Xero per invoice, voids with their sweeps) run after startup, so
     the health check is not held up: doing them inside startup failed a deploy on 13 Nov 2026
