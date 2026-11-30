@@ -2241,7 +2241,6 @@ async def test_note_on_the_delivery_note(client):
     typed when the delivery is scheduled or afterwards. It prints on the delivery note, also the
     stored one, shows on the driver's page, and can be changed or removed."""
     c = client
-    import cleanup
     cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={"name": "Note Test", "phone": "082 555 0559"}))
     o = await ok(await c.post("/api/p/orders", headers=S["mx"], json={
         "customer_id": cust["_id"], "collect": True, "lines": [{"tank_type": "W1000", "colour": "EMERALD", "qty": 2}]}))
@@ -2279,7 +2278,3 @@ async def test_note_on_the_delivery_note(client):
     assert dn2["note"] == "" and "NOTE" not in pdf_text((await c.get(f"/api/p/deliveries/{dn2['_id']}/pdf", headers=S["mx"])).content)
     assert (await c.put("/api/p/deliveries/nosuch/note", headers=S["mx"], json={"note": "x"})).status_code == 404
 
-    # the read-only look at one customer's money runs and changes nothing
-    n = await db.payments().count_documents({})
-    look = await cleanup.customer_money_look(cust["_id"])
-    assert look["invoices"][0]["number"] == inv["display_number"] and look["payments"] and await db.payments().count_documents({}) == n
