@@ -871,7 +871,7 @@ async def write_dn(node: dict, cfg: dict, order: dict, raw: dict, user: dict, se
         "driver": raw.get("driver"), "vehicle_reg": raw.get("vehicle_reg", ""),
         "delivery_status": "scheduled", "pod": None,
         "collect_amount": collect_amount, "collection": None,
-        "driver_token": driver_token(), "release": release,
+        "driver_token": driver_token(), "release": release, "note": clean_note(raw.get("note")),
         "created_by": user["email"], "created_at": now(), "stock_out": not defer_stock, **(extra or {}),
     }
     dn.update(recon.compute_split(dn, cfg, dn["total"]))
@@ -915,6 +915,29 @@ async def book_dn_stock(dn: dict, session=None) -> dict:
     await db.delivery_notes().update_one({"_id": dn["_id"]}, {"$set": {"stock_out": True, "stock_out_date": d}},
                                          session=session)
     return {**dn, "stock_out": True, "stock_out_date": d}
+
+
+def clean_note(note) -> str:
+    """A note for the delivery note: a few lines of plain text, as typed."""
+    lines = [" ".join(ln.split()) for ln in str(note or "").replace("\r", "").split("\n")]
+    return "\n".join(ln for ln in lines if ln)[:400].strip()
+
+
+async def set_dn_note(node: dict, cfg: dict, dn: dict, note, user: dict) -> dict:
+    """Steven, 30 Nov 2026: "please add an option to create notes on the delivery Note." A note
+    typed when the delivery is scheduled or afterwards (gate code, where to offload, what to bring
+    back). It prints on the delivery note and shows on the driver's page. It can be changed at any
+    time; the stored delivery note is printed again."""
+    note = clean_note(note)
+    if note == (dn.get("note") or ""):
+        return dn
+    await db.delivery_notes().update_one({"_id": dn["_id"]}, {"$set": {"note": note}})
+    await audit.log(user, dn["node_id"], "note", "delivery_notes", dn["_id"],
+                    before={"note": dn.get("note") or ""}, after={"note": note})
+    fresh = await db.delivery_notes().find_one({"_id": dn["_id"]})
+    if fresh.get("content_b64"):
+        await store_dn_pdf(node, cfg, fresh)
+    return {k: v for k, v in fresh.items() if k != "content_b64"}
 
 
 async def store_dn_pdf(node: dict, cfg: dict, dn: dict, session=None):

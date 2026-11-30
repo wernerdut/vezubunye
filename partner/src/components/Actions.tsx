@@ -58,6 +58,7 @@ export function ScheduleDelivery({ orderId, onClose, onDone }: { orderId: string
   const [reg, setReg] = useState('')
   const invoiceNow = false   // terms: invoiced on delivery (11 Nov 2026)
   const [release, setRelease] = useState('')
+  const [note, setNote] = useState('')
   const [customer, setCustomer] = useState<any>(null)
   const a = useAction()
   useEffect(() => {
@@ -78,7 +79,7 @@ export function ScheduleDelivery({ orderId, onClose, onDone }: { orderId: string
       planned_date: planned, date: planned, site_id: siteId || undefined,
       driver: driver ? { name: driver.name, phone: driver.phone } : undefined,
       vehicle_reg: reg || (driverIdx >= 0 ? cfg.drivers[driverIdx].vehicle_reg : '') || '',
-      invoice_now: invoiceNow, release_reason: release || undefined,
+      invoice_now: invoiceNow, release_reason: release || undefined, note: note.trim() || undefined,
     })
     onDone(r.data)
   }, errMsg)
@@ -122,6 +123,9 @@ export function ScheduleDelivery({ orderId, onClose, onDone }: { orderId: string
             <Field label="Vehicle reg"><input className="input" value={reg} placeholder={cfg.drivers[driverIdx].vehicle_reg || ''} onChange={(e) => setReg(e.target.value)} /></Field>
           )}
         </div>
+        <Field label="Note on the delivery note (optional)">
+          <textarea className="input" rows={2} maxLength={400} value={note} placeholder="Gate code, where to offload, who to ask for" onChange={(e) => setNote(e.target.value)} />
+        </Field>
         {order.payment_basis === 'terms' && <p className="text-sm text-gray-600">Terms: the invoice is made when this delivery is marked delivered.</p>}
         {order.pay_on_delivery && <p className="text-sm text-violet-700">Pay on delivery: the driver collects at the site.</p>}
         <ErrorBox msg={a.error} />

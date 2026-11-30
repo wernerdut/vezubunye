@@ -41,6 +41,13 @@ export default function DeliveryDetail() {
           {(d.collect_amount || 0) > 0.004 && <div className="mt-3 rounded-lg bg-violet-50 p-2 text-sm font-semibold text-violet-800">Collect {money(d.collect_amount)} on delivery
             {d.collection && <span className="block font-normal">{d.collection.method === 'not_collected' ? `Not collected: ${d.collection.reason}` : `Collected ${money(d.collection.amount)} (${d.collection.method.replace('_', ' ')})`}</span>}</div>}
           <div className="mt-3 text-sm text-gray-600">Planned {date(d.planned_date)}{d.driver?.name ? ` · ${d.driver.name} ${d.driver.phone}` : ''}{d.vehicle_reg ? ` · ${d.vehicle_reg}` : ''}</div>
+          <div className="mt-3 rounded-lg bg-amber-50 p-2 text-sm">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0"><div className="label">Note on the delivery note</div>
+                {d.note ? <div className="whitespace-pre-line">{d.note}</div> : <div className="text-gray-500">None. A note prints on the delivery note and shows on the driver's page.</div>}</div>
+              {!d.void && <button className="btn-ghost btn-sm shrink-0" onClick={() => setModal(<NoteModal id={d._id} note={d.note || ''} onClose={() => setModal(null)} onSaved={close} />)}>{d.note ? 'Change' : 'Add note'}</button>}
+            </div>
+          </div>
           {d.failed_reason && <div className="mt-2 text-sm text-red-700">Failed: {d.failed_reason}</div>}
           {d.release && <div className="mt-2 text-sm text-amber-700">Released unpaid by {d.release.by}: {d.release.reason}</div>}
         </div>
@@ -135,6 +142,22 @@ function Reschedule({ dnId, onClose }: { dnId: string; onClose: () => void }) {
       <Field label="New date"><input type="date" className="input" value={d} onChange={(e) => setD(e.target.value)} /></Field>
       <ErrorBox msg={a.error} />
       <div className="mt-4 flex justify-end"><button className="btn-primary" onClick={() => a.run(async () => { await api.post(`/api/p/deliveries/${dnId}/status`, { status: 'scheduled', planned_date: d }); onClose() }, errMsg)}>Save</button></div>
+    </Modal>
+  )
+}
+
+function NoteModal({ id, note, onClose, onSaved }: { id: string; note: string; onClose: () => void; onSaved: () => void }) {
+  const [text, setText] = useState(note)
+  const a = useAction()
+  return (
+    <Modal title="Note on the delivery note" onClose={onClose}>
+      <p className="mb-2 text-sm text-gray-600">Prints on the delivery note and shows on the driver's page. Leave it empty to remove the note.</p>
+      <textarea className="input" rows={4} maxLength={400} autoFocus value={text} placeholder="Gate code, where to offload, who to ask for" onChange={(e) => setText(e.target.value)} />
+      <ErrorBox msg={a.error} />
+      <div className="mt-4 flex justify-end gap-2">
+        <button className="btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn-primary" disabled={a.busy} onClick={() => a.run(async () => { await api.put(`/api/p/deliveries/${id}/note`, { note: text }); onSaved() }, errMsg)}>Save</button>
+      </div>
     </Modal>
   )
 }

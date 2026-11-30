@@ -76,7 +76,7 @@ async def view(dn: dict, node: dict) -> dict:
                      "phone": (node.get("company") or {}).get("phone")},
         "dn_number": dn["dn_number"], "customer": dn["client_name"],
         "site": {k: site.get(k) for k in ("label", "address", "town", "contact_name", "contact_phone", "directions")},
-        "navigate": maps.nav_link(site), "planned_date": dn.get("planned_date"),
+        "navigate": maps.nav_link(site), "planned_date": dn.get("planned_date"), "note": dn.get("note") or "",
         "load": [{"qty": ln["quantity"], "what": commerce.line_label(cfg, {**ln, "kind": "tank"})} for ln in dn["lines"]],
         "status": dn.get("delivery_status", "scheduled"),
         "collect_amount": dn.get("collect_amount"), "cod_method": order.get("cod_method"),

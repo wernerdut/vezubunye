@@ -476,10 +476,45 @@ async def accounts_email(slug: str, email: str) -> dict:
     return {"before": before, "after": after, "payment_list": cfg.get("payment_notify_emails") or []}
 
 
+async def credit_look(slug: str = "makx") -> list[dict]:
+    """Read only, no names: every payment with money not on an invoice, and for its customer the
+    open invoices with what is on them. Pierre, 30 Nov 2026: in Xero he splits an overpaying bank
+    line across two invoices. This shows whether such a split has come back from Xero as a second
+    payment while the first still stands as credit. Changes nothing."""
+    node = await db.nodes().find_one({"slug": slug})
+    if not node:
+        return [{"skipped": f"no node {slug}"}]
+    nid, out = node["node_id"], []
+    async for p in db.payments().find({"node_id": nid, "unallocated": {"$gt": 0.004}, **corrections.ACTIVE}).sort("date", 1):
+        cust = await db.customers().find_one({"_id": p.get("customer_id")}) or {}
+        nums = {}
+        for a in p.get("allocations") or []:
+            inv = await db.invoices().find_one({"_id": a["invoice_id"]}) or {}
+            nums[inv.get("display_number") or "?"] = a["amount"]
+        row = {"customer": cust.get("ref") or "?", "date": p.get("date"), "method": p.get("method"),
+               "source": p.get("source"), "status": p.get("status"), "amount": p.get("amount"),
+               "unallocated": p.get("unallocated"), "on": nums,
+               "xero": bool(p.get("xero_payment_id") or p.get("xero_payment_ids")), "open": []}
+        async for inv in db.invoices().find({"node_id": nid, "customer_id": p.get("customer_id"), **corrections.ACTIVE,
+                                             "status": {"$in": ["unpaid", "part_paid"]}}).sort("date", 1):
+            pays = [{"date": q.get("date"), "method": q.get("method"), "source": q.get("source"),
+                     "amount": sum(a["amount"] for a in q.get("allocations") or [] if a["invoice_id"] == inv["_id"])}
+                    async for q in db.payments().find({"allocations.invoice_id": inv["_id"], **corrections.ACTIVE})]
+            row["open"].append({"number": inv.get("display_number"), "date": inv.get("date"), "total": inv.get("total"),
+                                "paid": inv.get("amount_paid"), "payments": pays})
+        out.append(row)
+    return out
+
+
 async def background():
     """Slow one-offs (calls to Xero per invoice, voids with their sweeps) run after startup, so
     the health check is not held up: doing them inside startup failed a deploy on 13 Nov 2026
     and again on 16 Nov 2026."""
+    try:
+        for row in await credit_look():
+            print(f"cleanup background: {{'credit_look': {row}}}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"cleanup background: credit_look failed: {str(getattr(e, 'message', e))[:300]}", flush=True)
     try:
         if not await backups().find_one({"_id": ACCOUNTS_EMAIL["key"]}):
             r = await accounts_email(ACCOUNTS_EMAIL["slug"], ACCOUNTS_EMAIL["email"])

@@ -48,6 +48,7 @@ export default function Driver() {
           <div className="text-lg font-bold">{v.customer}</div>
           <div className="text-gray-700">{[v.site.label, v.site.address, v.site.town].filter(Boolean).join(', ')}</div>
           {v.site.directions && <div className="mt-1 rounded-lg bg-amber-50 p-2 text-sm">{v.site.directions}</div>}
+          {v.note && <div className="mt-2 whitespace-pre-line rounded-lg bg-amber-50 p-2 text-sm"><span className="font-semibold">Note: </span>{v.note}</div>}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {v.navigate && <a className="btn-primary py-3" href={v.navigate} target="_blank" rel="noreferrer"><Navigation size={18} /> Navigate</a>}

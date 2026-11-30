@@ -913,6 +913,19 @@ async def get_delivery(dn_id: str, user: dict = Depends(current_partner)):
                  "driver_link": driver_url(node, dn) if not dn.get("void") else None}, cfg, user["role"])
 
 
+@router.put("/deliveries/{dn_id}/note")
+async def delivery_note_note(dn_id: str, payload: dict, user: dict = Depends(current_partner)):
+    """Add, change or clear the note that prints on the delivery note."""
+    node, cfg = await ctx(user)
+    dn = await db.delivery_notes().find_one({"_id": dn_id, "node_id": node["node_id"]})
+    if not dn:
+        raise HTTPException(404, "Delivery note not found")
+    if dn.get("void"):
+        raise HTTPException(400, "This delivery note is cancelled")
+    out = await commerce.set_dn_note(await node_for_pdf(node), cfg, dn, payload.get("note"), user)
+    return wall({k: v for k, v in out.items() if k != "content_b64"}, cfg, user["role"])
+
+
 @router.get("/deliveries/{dn_id}/pdf")
 async def delivery_pdf(dn_id: str, user: dict = Depends(current_partner)):
     node, cfg = await ctx(user)

@@ -479,6 +479,17 @@ def delivery_note(node: dict, cfg: dict, dn: dict, ctx: dict | None = None) -> b
     if dn.get("driver"):
         d.text(f"Driver: {dn['driver'].get('name', '')} {dn['driver'].get('phone', '')}"
                + (f"  ·  Vehicle {dn['vehicle_reg']}" if dn.get("vehicle_reg") else ""), 9)
+    if dn.get("note"):       # Steven, 30 Nov 2026: a note on the delivery note
+        d.y -= 1 * mm
+        d.need(10 * mm)
+        d.c.setFillColor(GREY)
+        d.c.setFont(FB, 7.5)
+        d.c.drawString(MARGIN, d.y, "NOTE")
+        d.y -= 4.5 * mm
+        for para in dn["note"].split("\n"):
+            for part in _fit(para, W - 2 * MARGIN, F, 10, 6):
+                d.text(part, 10)
+        d.y -= 1 * mm
     rows, sw = [], []
     cols = _names(cfg)[1]
     for ln in dn["lines"]:

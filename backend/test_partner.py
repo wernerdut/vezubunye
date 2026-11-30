@@ -2234,3 +2234,51 @@ async def test_pierre_goes_onto_the_accounts_email_list_once(client):
     assert cfg["accounts_notify_emails"] == r["after"]
     assert (await cleanup.accounts_email("nosuch", "x@example.test")) == {"skipped": "no node nosuch"}
     await db.node_config().update_one({"node_id": "makulu"}, {"$set": {"accounts_notify_emails": []}})
+
+
+async def test_note_on_the_delivery_note(client):
+    """Steven, 30 Nov 2026: "please add an option to create notes on the delivery Note." A note is
+    typed when the delivery is scheduled or afterwards. It prints on the delivery note, also the
+    stored one, shows on the driver's page, and can be changed or removed."""
+    c = client
+    import cleanup
+    cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={"name": "Note Test", "phone": "082 555 0559"}))
+    o = await ok(await c.post("/api/p/orders", headers=S["mx"], json={
+        "customer_id": cust["_id"], "collect": True, "lines": [{"tank_type": "W1000", "colour": "EMERALD", "qty": 2}]}))
+    inv = o["invoices"][0]
+    await webhook(c, "makulu", "pay_dn_note_1", inv["total"], {"invoice_id": inv["_id"]})
+    line = o["order_lines"][0]["line_id"]
+    dn = await ok(await c.post(f"/api/p/orders/{o['_id']}/deliveries", headers=S["mx"], json={
+        "lines": [{"order_line_id": line, "quantity": 1}], "planned_date": today(),
+        "note": "  Gate code 4521.\n\n  Offload   behind the shed  "}))
+    assert dn["note"] == "Gate code 4521.\nOffload behind the shed"
+
+    async def pdf():
+        return pdf_text((await c.get(f"/api/p/deliveries/{dn['_id']}/pdf", headers=S["mx"])).content)
+    txt = await pdf()
+    assert "NOTE" in txt and "Gate code 4521." in txt and "Offload behind the shed" in txt
+    tok = (await ok(await c.get(f"/api/p/deliveries/{dn['_id']}", headers=S["mx"])))["driver_link"].rsplit("/", 1)[1]
+    assert (await ok(await c.get(f"/api/d/{tok}")))["note"] == "Gate code 4521.\nOffload behind the shed"
+
+    # changed afterwards: the stored note is printed again; a long note wraps and stays on the page
+    long = "Call Frank on arrival, he opens the gate. " * 6
+    d2 = await ok(await c.put(f"/api/p/deliveries/{dn['_id']}/note", headers=S["mx"], json={"note": long}))
+    assert d2["note"].startswith("Call Frank on arrival") and len(d2["note"]) <= 400 and "content_b64" not in d2
+    txt = await pdf()
+    assert "Gate code" not in txt and "Call Frank on arrival" in txt and "Received by" in txt
+    stored = await db.delivery_notes().find_one({"_id": dn["_id"]})
+    assert "Call Frank on arrival" in pdf_text(base64.b64decode(stored["content_b64"]))
+    assert await db.audit_log().count_documents({"doc_id": dn["_id"], "action": "note"}) == 1
+
+    # removed: no note block at all; a delivery without a note has none either
+    await ok(await c.put(f"/api/p/deliveries/{dn['_id']}/note", headers=S["mx"], json={"note": "   "}))
+    assert "NOTE" not in await pdf()
+    assert (await ok(await c.get(f"/api/d/{tok}")))["note"] == ""
+    dn2 = await ok(await c.post(f"/api/p/orders/{o['_id']}/deliveries", headers=S["mx"], json={
+        "lines": [{"order_line_id": line, "quantity": 1}], "planned_date": today()}))
+    assert dn2["note"] == "" and "NOTE" not in pdf_text((await c.get(f"/api/p/deliveries/{dn2['_id']}/pdf", headers=S["mx"])).content)
+    assert (await c.put("/api/p/deliveries/nosuch/note", headers=S["mx"], json={"note": "x"})).status_code == 404
+
+    # the read-only look at credit runs and changes nothing
+    n = await db.payments().count_documents({})
+    assert isinstance(await cleanup.credit_look("makx"), list) and await db.payments().count_documents({}) == n
