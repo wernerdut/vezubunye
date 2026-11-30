@@ -2,7 +2,7 @@ import { ExternalLink, FileDown } from 'lucide-react'
 import { ReactNode, useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, errMsg, openPdf } from '../api'
-import { PayLinkModal, RecordPayment, ShareModal } from '../components/Actions'
+import { PayLinkModal, RecordPayment, ShareModal, UseCredit } from '../components/Actions'
 import { ErrorBox, PageTitle, Spinner, Status, useAction } from '../components/ui'
 import { lineLabel, useApp } from '../lib/ctx'
 import { date, label, money } from '../lib/format'
@@ -49,7 +49,10 @@ export default function InvoiceDetail() {
       {inv.fenix_value != null && isAdmin && <p className="mb-4 text-sm text-gray-600">Due to Fenix on this invoice: <b>{money(inv.fenix_value)}</b> (falls due as it is paid)</p>}
       <div className="card">
         <div className="flex items-center justify-between border-b p-3"><h2 className="font-bold">Payments</h2>
-          {open && <button className="btn-ghost btn-sm" onClick={() => setModal(<RecordPayment customerId={inv.customer_id} invoiceId={inv._id} defaultAmount={inv.balance} onClose={() => setModal(null)} onDone={close} />)}>Record payment</button>}</div>
+          <div className="flex flex-wrap justify-end gap-2">
+            {open && inv.customer_credit > 0 && <button className="btn-ghost btn-sm" onClick={() => setModal(<UseCredit customerId={inv.customer_id} invoiceId={inv._id} onClose={() => setModal(null)} onDone={close} />)}>Use credit ({money(inv.customer_credit)})</button>}
+            {open && <button className="btn-ghost btn-sm" onClick={() => setModal(<RecordPayment customerId={inv.customer_id} invoiceId={inv._id} defaultAmount={inv.balance} onClose={() => setModal(null)} onDone={close} />)}>Record payment</button>}
+          </div></div>
         {inv.payments.length === 0 && <p className="p-3 text-sm text-gray-400">None yet.</p>}
         {inv.payments.map((p: any) => {
           const al = p.allocations.find((x: any) => x.invoice_id === inv._id)

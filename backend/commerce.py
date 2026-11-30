@@ -557,6 +557,118 @@ async def reallocate(payment_id: str, allocations: list[dict], user: dict, reaso
     return {**p, **upd}
 
 
+# ============================== customer credit ============================== #
+
+async def usable_credit(node_id: str, customer_id: str) -> list[dict]:
+    """Payments of the customer with money that is not on an invoice, oldest first. Money held on
+    an open proforma belongs to that proforma and is not free credit."""
+    return [p async for p in db.payments().find(
+        {"node_id": node_id, "customer_id": customer_id, "unallocated": {"$gt": 0.004},
+         "status": {"$ne": "held"}, **ACTIVE}).sort([("date", 1), ("created_at", 1)])]
+
+
+async def credit_preview(node_id: str, customer_id: str) -> dict:
+    pays = await usable_credit(node_id, customer_id)
+    credit = r2(sum(p["unallocated"] for p in pays))
+    invs = await open_invoices(node_id, customer_id)
+    return {"credit": credit,
+            "open_invoices": [{"_id": i["_id"], "number": i["display_number"], "date": i["date"],
+                               "due_date": i["due_date"], "total": i["total"],
+                               "balance": r2(i["total"] - i.get("amount_paid", 0))} for i in invs],
+            "allocations": default_allocation(credit, invs)}
+
+
+async def use_credit(node_id: str, customer_id: str, user: dict, allocations: list[dict] | None = None) -> dict:
+    """Steven, 30 Nov 2026 (CW Drilling: R5,000 credit, R10,300 owing): "A client has a credit
+    overpaid. I can't see a option to settle the credit to a invoice." Money the customer has
+    already paid that sits on no invoice (an overpayment, a cancelled order) is put onto open
+    invoices: the oldest invoice first, or as chosen. No new payment is made: the payment that
+    brought the money in is allocated to the invoice as well, oldest payment first, so the bank and
+    Xero see the same money once. Never more than the credit, never more than an invoice still owes."""
+    pays = await usable_credit(node_id, customer_id)
+    credit = r2(sum(p["unallocated"] for p in pays))
+    if credit <= 0.004:
+        raise HTTPException(400, "This customer has no credit to use")
+    invs = {i["_id"]: i for i in await open_invoices(node_id, customer_id)}
+    if not invs:
+        raise HTTPException(400, "This customer has no open invoice to put the credit on")
+    want: dict[str, float] = {}
+    for a in (allocations if allocations is not None else default_allocation(credit, list(invs.values()))):
+        try:
+            amt = r2(float(a.get("amount") or 0))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "The amount must be a number")
+        if amt < 0:
+            raise HTTPException(400, "The amount cannot be negative")
+        if amt == 0:
+            continue
+        inv = invs.get(a.get("invoice_id"))
+        if not inv:
+            raise HTTPException(400, "That invoice is not an open invoice of this customer")
+        want[inv["_id"]] = r2(want.get(inv["_id"], 0) + amt)
+    for inv_id, amt in want.items():
+        inv = invs[inv_id]
+        owes = r2(inv["total"] - inv.get("amount_paid", 0))
+        if amt > owes + 0.004:
+            raise HTTPException(400, f"Invoice {inv['display_number']} only owes R{owes:,.2f}")
+    total = r2(sum(want.values()))
+    if total <= 0.004:
+        raise HTTPException(400, "Say how much of the credit goes onto which invoice")
+    if total > credit + 0.004:
+        raise HTTPException(400, f"Only R{credit:,.2f} credit is available")
+    left, used_payments = dict(want), []
+    for p in pays:
+        free, add = r2(p["unallocated"]), {}
+        for inv_id in list(left):
+            if free <= 0.004:
+                break
+            take = r2(min(free, left[inv_id]))
+            if take > 0.004:
+                add[inv_id] = take
+                free, left[inv_id] = r2(free - take), r2(left[inv_id] - take)
+                if left[inv_id] <= 0.004:
+                    del left[inv_id]
+        if not add:
+            continue
+        merged: dict[str, float] = {}
+        for a in p.get("allocations") or []:
+            merged[a["invoice_id"]] = r2(merged.get(a["invoice_id"], 0) + a["amount"])
+        for inv_id, amt in add.items():
+            merged[inv_id] = r2(merged.get(inv_id, 0) + amt)
+        numbers = ", ".join(invs[i]["display_number"] for i in add)
+        note = f"Credit of R{sum(add.values()):,.2f} used on {numbers}"
+        after = await reallocate(p["_id"], [{"invoice_id": i, "amount": v} for i, v in merged.items()], user, note)
+        await _credit_flags(node_id, p, after, user, note)
+        used_payments.append(p["_id"])
+        if not left:
+            break
+    for inv_id in want:
+        if invs[inv_id].get("order_id"):
+            await refresh_order_status(invs[inv_id]["order_id"])
+    return {"used": total, "credit_left": r2(credit - total), "payment_ids": used_payments,
+            "invoices": [{"invoice_id": i, "number": invs[i]["display_number"], "amount": v} for i, v in want.items()]}
+
+
+async def _credit_flags(node_id: str, p: dict, after: dict, user: dict, note: str):
+    """Flags that say this money is waiting (not on an invoice, or due back to the customer) are
+    told that it has been used, so nobody refunds money that now pays an invoice. They close when
+    none of the money is left over."""
+    gone = after.get("unallocated", 0) <= 0.004
+    stamp = f"{note} on {today()} by {user.get('name') or user['email']}."
+    done = {"status": "resolved", "resolved_by": user["email"], "resolved_at": now(), "resolution_note": stamp}
+    await db.flags().update_many(
+        {"node_id": node_id, "type": "payment_unallocated", "status": "open", "references.payment_id": p["_id"]},
+        {"$set": done} if gone else {"$set": {"resolution_note": stamp}})
+    ors = [{"references.payment_ids": p["_id"]}]
+    if p.get("unallocated_from_cancelled_order"):
+        o = await db.orders().find_one({"node_id": node_id, "order_number": p["unallocated_from_cancelled_order"]})
+        if o:
+            ors.append({"references.order_id": o["_id"]})
+    async for f in db.flags().find({"node_id": node_id, "type": "refund_due", "status": "open", "$or": ors}):
+        await db.flags().update_one({"_id": f["_id"]}, {"$set": done if gone else {
+            "description": f"{f['description']} {stamp}", "resolution_note": stamp}})
+
+
 # ============================== cash control ============================== #
 
 async def cash_on_hand(node_id: str) -> list[dict]:

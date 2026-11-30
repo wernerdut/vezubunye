@@ -2101,3 +2101,93 @@ async def test_customer_number_on_the_delivery_note(client):
     await db.delivery_notes().update_one({"_id": dn["_id"]}, {"$set": {"site.contact_phone": "083 000 0000", "site.contact_name": "Gate"}})
     site = (await ok(await c.get(f"/api/d/{tok}")))["site"]
     assert site["contact_phone"] == "083 000 0000" and site["contact_name"] == "Gate"
+
+
+async def test_use_customer_credit_on_an_invoice(client):
+    """Steven, 30 Nov 2026 (CW Drilling: R5,000 credit, R10,300 owing): "A client has a credit
+    overpaid. I can't see a option to settle the credit to a invoice." The money already paid that
+    sits on no invoice goes onto open invoices, oldest first or as chosen. No new payment is made,
+    the same money is never counted twice, and the flag that said it was waiting is closed."""
+    c = client
+    cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={
+        "name": "Credit Use Test", "phone": "082 555 0558"}))
+    cid = cust["_id"]
+
+    async def order(qty):
+        o = await ok(await c.post("/api/p/orders", headers=S["mx"], json={
+            "customer_id": cid, "collect": True, "lines": [{"tank_type": "W1000", "colour": "EMERALD", "qty": qty}]}))
+        return o
+
+    async def aging():
+        return (await ok(await c.get(f"/api/p/customers/{cid}", headers=S["mx"])))["aging"]
+
+    o1 = await order(1)
+    inv1 = o1["invoices"][0]
+    # the customer pays R500 too much on the first invoice: the extra is credit
+    pay = await ok(await c.post("/api/p/payments", headers=S["mx"], json={
+        "method": "eft", "amount": inv1["total"] + 500, "reference": "CREDIT-TEST-1", "customer_id": cid,
+        "allocations": [{"invoice_id": inv1["_id"], "amount": inv1["total"]}]}))
+    assert pay["unallocated"] == 500
+    flags = await db.flags().count_documents({"type": "payment_unallocated", "status": "open", "references.payment_id": pay["_id"]})
+    assert flags == 1
+    r = await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"], json={})
+    assert r.status_code == 400 and "no open invoice" in r.json()["detail"]
+
+    o2 = await order(1)
+    inv2 = o2["invoices"][0]
+    assert inv2["total"] > 500
+    pre = await ok(await c.get(f"/api/p/customers/{cid}/credit", headers=S["mx"]))
+    assert pre["credit"] == 500 and pre["allocations"] == [{"invoice_id": inv2["_id"], "amount": 500}]
+    assert (await ok(await c.get(f"/api/p/invoices/{inv2['_id']}", headers=S["mx"])))["customer_credit"] == 500
+    a0 = await aging()
+    assert a0["credit"] == 500 and a0["balance"] == inv2["total"]
+
+    for bad, msg in (([{"invoice_id": inv2["_id"], "amount": 600}], "Only R500.00 credit"),
+                     ([{"invoice_id": inv1["_id"], "amount": 100}], "not an open invoice"),
+                     ([{"invoice_id": inv2["_id"], "amount": -5}], "negative"),
+                     ([{"invoice_id": inv2["_id"], "amount": 0}], "how much")):
+        r = await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"], json={"allocations": bad})
+        assert r.status_code == 400 and msg in r.json()["detail"], (bad, r.text)
+
+    # part of it first, as chosen; the rest stays as credit and the flag stays open
+    n_pay = await db.payments().count_documents({"customer_id": cid})
+    out = await ok(await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"],
+                                json={"allocations": [{"invoice_id": inv2["_id"], "amount": 200}]}))
+    assert out["used"] == 200 and out["credit_left"] == 300
+    a1 = await aging()
+    assert a1["credit"] == 300 and a1["balance"] == round(inv2["total"] - 200, 2)
+    assert await db.flags().count_documents({"type": "payment_unallocated", "status": "open", "references.payment_id": pay["_id"]}) == 1
+
+    # the rest, oldest invoice first by default
+    out = await ok(await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"], json={}))
+    assert out["used"] == 300 and out["credit_left"] == 0
+    a2 = await aging()
+    assert a2["credit"] == 0 and a2["balance"] == round(inv2["total"] - 500, 2)
+    p = await db.payments().find_one({"_id": pay["_id"]})
+    assert p["unallocated"] == 0 and p["amount"] == inv1["total"] + 500                # the same payment, nothing new
+    assert {a["invoice_id"]: a["amount"] for a in p["allocations"]} == {inv1["_id"]: inv1["total"], inv2["_id"]: 500}
+    assert await db.payments().count_documents({"customer_id": cid}) == n_pay
+    i1, i2 = [await db.invoices().find_one({"_id": i}) for i in (inv1["_id"], inv2["_id"])]
+    assert i1["status"] == "paid" and i1["amount_paid"] == inv1["total"]               # the first invoice is untouched
+    assert i2["status"] == "part_paid" and i2["amount_paid"] == 500
+    f = await db.flags().find_one({"type": "payment_unallocated", "references.payment_id": pay["_id"]})
+    assert f["status"] == "resolved" and "Credit of R300.00 used on" in f["resolution_note"]
+    r = await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"], json={})
+    assert r.status_code == 400 and "no credit" in r.json()["detail"]
+
+    # money from a cancelled order that is on the customer as credit: used on another invoice, and
+    # the flag that says it is due back to the customer is closed so nobody refunds it as well.
+    # (Cancelling an order does not yet put its money on the Credit figure: set here by hand.)
+    o3 = await order(1)
+    inv3 = o3["invoices"][0]
+    p3 = await ok(await c.post("/api/p/payments", headers=S["mx"], json={
+        "method": "eft", "amount": 400, "reference": "CREDIT-TEST-2", "customer_id": cid,
+        "allocations": [{"invoice_id": inv3["_id"], "amount": 400}]}))
+    await ok(await c.post(f"/api/p/orders/{o3['_id']}/cancel", headers=S["mx"], json={"reason": "Customer changed his mind"}))
+    rf = await db.flags().find_one({"type": "refund_due", "status": "open", "references.order_id": o3["_id"]})
+    assert rf
+    await db.payments().update_one({"_id": p3["_id"]}, {"$set": {"unallocated": 400}})
+    out = await ok(await c.post(f"/api/p/customers/{cid}/use-credit", headers=S["mx"], json={}))
+    assert out["used"] == 400 and out["invoices"][0]["number"] == i2["display_number"]
+    assert (await db.flags().find_one({"_id": rf["_id"]}))["status"] == "resolved"
+    assert (await db.invoices().find_one({"_id": inv2["_id"]}))["amount_paid"] == 900

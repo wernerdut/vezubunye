@@ -1074,7 +1074,9 @@ async def get_invoice(invoice_id: str, user: dict = Depends(current_partner)):
         raise HTTPException(404, "Invoice not found")
     pays = [p async for p in db.payments().find({"allocations.invoice_id": invoice_id}).sort("date", 1)]
     links = [{**pl, "url": yoco.public_url(node, pl["token"])} async for pl in db.pay_links().find({"invoice_id": invoice_id})]
-    return wall({**inv, "payments": pays, "pay_links": links}, cfg, user["role"])
+    credit = round(sum(p["unallocated"] for p in await commerce.usable_credit(node["node_id"], inv.get("customer_id"))), 2) \
+        if inv.get("customer_id") else 0.0
+    return wall({**inv, "payments": pays, "pay_links": links, "customer_credit": credit}, cfg, user["role"])
 
 
 @router.get("/invoices/{invoice_id}/pdf")
@@ -1189,6 +1191,25 @@ async def capture_payment(payload: dict, user: dict = Depends(current_partner)):
         await commerce.refresh_order_status(inv["order_id"])
     await _xero_payment(node["node_id"], p["_id"])
     return wall(p, cfg, user["role"])
+
+
+@router.get("/customers/{customer_id}/credit")
+async def customer_credit(customer_id: str, user: dict = Depends(current_partner)):
+    """Credit the customer can use, the open invoices, and where it would go (oldest first)."""
+    node, _cfg = await ctx(user)
+    await commerce.get_customer(node["node_id"], customer_id)
+    return await commerce.credit_preview(node["node_id"], customer_id)
+
+
+@router.post("/customers/{customer_id}/use-credit")
+async def use_customer_credit(customer_id: str, payload: dict, user: dict = Depends(current_partner)):
+    """Put credit the customer already has onto open invoices."""
+    node, _cfg = await ctx(user)
+    await commerce.get_customer(node["node_id"], customer_id)
+    out = await commerce.use_credit(node["node_id"], customer_id, user, payload.get("allocations"))
+    for pid in out["payment_ids"]:
+        await _xero_payment(node["node_id"], pid)
+    return out
 
 
 @router.get("/payments/allocation-preview")

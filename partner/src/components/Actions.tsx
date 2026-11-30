@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { api, errMsg } from '../api'
 import { lineLabel, useApp } from '../lib/ctx'
 import { money, siteLine, today } from '../lib/format'
-import { ErrorBox, Field, Modal, useAction } from './ui'
+import { ErrorBox, Field, Modal, Spinner, useAction } from './ui'
 
 /** WhatsApp, the device share sheet, and copy: the three ways a link leaves the app. */
 export function ShareBar({ whatsapp, email, message, url, pdfPath, filename }: {
@@ -206,6 +206,61 @@ export function RecordPayment({ customerId, invoiceId, orderId, defaultAmount, o
         <div className="flex justify-end gap-2">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
           <button className="btn-primary" disabled={a.busy || !amount || total - amount > 0.004} onClick={save}>Save</button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** Credit the customer already has (an overpayment, a cancelled order) put onto open invoices. */
+export function UseCredit({ customerId, invoiceId, onClose, onDone }: { customerId: string; invoiceId?: string; onClose: () => void; onDone: () => void }) {
+  const [pre, setPre] = useState<any>(null)
+  const [alloc, setAlloc] = useState<Record<string, number>>({})
+  const a = useAction()
+  useEffect(() => {
+    api.get(`/api/p/customers/${customerId}/credit`).then((r) => {
+      setPre(r.data)
+      const m: Record<string, number> = {}
+      const one = invoiceId && r.data.open_invoices.find((i: any) => i._id === invoiceId)
+      if (one) m[one._id] = Math.min(r.data.credit, one.balance)
+      else r.data.allocations.forEach((x: any) => { m[x.invoice_id] = x.amount })
+      setAlloc(m)
+    })
+  }, [customerId, invoiceId])
+  if (!pre) return <Modal title="Use credit" onClose={onClose}><Spinner /></Modal>
+  const total = Object.values(alloc).reduce((s, v) => s + (v || 0), 0)
+  const over = pre.open_invoices.find((i: any) => (alloc[i._id] || 0) - i.balance > 0.004)
+  const save = () => a.run(async () => {
+    await api.post(`/api/p/customers/${customerId}/use-credit`, {
+      allocations: Object.entries(alloc).filter(([, v]) => v > 0).map(([invoice_id, amount]) => ({ invoice_id, amount })),
+    })
+    onDone()
+  }, errMsg)
+  return (
+    <Modal title="Use credit" onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-sm text-gray-600">This customer has <b>{money(pre.credit)}</b> already paid that is not on an invoice. Put it onto the invoices below. No new payment is recorded.</p>
+        {pre.open_invoices.length === 0
+          ? <p className="text-sm text-amber-700">There is no open invoice to put the credit on.</p>
+          : <div>
+            <div className="label">Put credit onto</div>
+            <div className="space-y-1">
+              {pre.open_invoices.map((i: any) => (
+                <div key={i._id} className="flex items-center justify-between gap-2 text-sm">
+                  <span className="min-w-0 truncate">{i.number} · owes {money(i.balance)}</span>
+                  <input type="number" step="0.01" min={0} className="input w-28" value={alloc[i._id] ?? 0}
+                    onChange={(e) => setAlloc({ ...alloc, [i._id]: Number(e.target.value) })} />
+                </div>
+              ))}
+            </div>
+            {pre.credit - total > 0.004 && total > 0 && <p className="mt-1 text-xs text-amber-700">{money(pre.credit - total)} stays on the customer as credit.</p>}
+            {total - pre.credit > 0.004 && <p className="mt-1 text-xs text-red-700">More than the credit available.</p>}
+            {over && <p className="mt-1 text-xs text-red-700">{over.number} only owes {money(over.balance)}.</p>}
+          </div>}
+        <ErrorBox msg={a.error} />
+        <div className="flex justify-end gap-2">
+          <button className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="btn-primary" disabled={a.busy || total <= 0.004 || total - pre.credit > 0.004 || !!over} onClick={save}>Use {money(Math.min(total, pre.credit))} credit</button>
         </div>
       </div>
     </Modal>

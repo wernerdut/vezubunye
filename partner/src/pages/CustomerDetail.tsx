@@ -2,7 +2,7 @@ import { FileDown, MapPin, Pencil, Plus } from 'lucide-react'
 import { ReactNode, useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, openPdf } from '../api'
-import { RecordPayment } from '../components/Actions'
+import { RecordPayment, UseCredit } from '../components/Actions'
 import { CustomerForm, MapPreview, SiteModal } from '../components/Forms'
 import { Chip, PageTitle, Spinner, Status } from '../components/ui'
 import { date, label, money } from '../lib/format'
@@ -30,7 +30,10 @@ export default function CustomerDetail() {
           <div key={l as string} className="card p-3"><div className="label">{l}</div><div className="font-bold tabular-nums">{money(v as number)}</div></div>
         ))}
       </div>
-      {a.balance > 0 && <button className="btn-ghost mb-4" onClick={() => setModal(<RecordPayment customerId={c._id} onClose={() => setModal(null)} onDone={close} />)}>Record payment</button>}
+      <div className="mb-4 flex flex-wrap gap-2 empty:hidden">
+        {a.balance > 0 && <button className="btn-ghost" onClick={() => setModal(<RecordPayment customerId={c._id} onClose={() => setModal(null)} onDone={close} />)}>Record payment</button>}
+        {a.balance > 0 && a.credit > 0 && <button className="btn-ghost" onClick={() => setModal(<UseCredit customerId={c._id} onClose={() => setModal(null)} onDone={close} />)}>Use credit ({money(a.credit)})</button>}
+      </div>
 
       <div className="card mb-4">
         <div className="flex items-center justify-between border-b p-3"><h2 className="font-bold">Delivery sites</h2><button className="btn-ghost btn-sm" onClick={() => setModal(<SiteModal customerId={c._id} onClose={() => setModal(null)} onSaved={close} />)}><Plus size={14} /> Add site</button></div>
