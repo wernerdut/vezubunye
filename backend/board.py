@@ -325,6 +325,35 @@ async def save_view(node_id: str, user_email: str, raw: dict) -> dict:
 
 # ---------- tiles ---------- #
 
+async def pay_links_unpaid(node_id: str) -> dict:
+    """Pay links that were sent and whose invoice or proforma still owes money, at what it owes
+    today. Pierre, 2 Dec 2026, on the morning report (38 links, R218,6k, against R55,4k
+    outstanding): "something is wrong with the unpaid links numbers". A link is only closed when
+    it is paid by card or opened again, so a link whose invoice was paid by EFT or cash, or whose
+    proforma was accepted, cancelled or ran out, stayed counted, at the amount it was made for.
+    Now the target decides: nothing owing or closed is not counted, and two links for one invoice
+    count once."""
+    import yoco
+    out, seen = {"count": 0, "value": 0.0, "oldest": None}, set()
+    async for pl in db.pay_links().find({"node_id": node_id, "status": {"$in": ["open", "sent"]},
+                                         "sent_at": {"$ne": None}}).sort("sent_at", 1):
+        key = pl.get("invoice_id") or pl.get("quote_id")
+        if not key or key in seen:
+            continue
+        tgt = await yoco._link_target(pl)
+        owes = r2(tgt.get("balance") or 0.0)
+        if tgt["closed"] or owes <= commerce.PAY_TOL:
+            continue
+        if tgt.get("quote") and (tgt["quote"].get("valid_until") or "9999") < commerce.today():
+            continue                                    # the proforma ran out
+        seen.add(key)
+        out["count"] += 1
+        out["value"] = r2(out["value"] + owes)
+        d = pl["sent_at"].date().isoformat()
+        out["oldest"] = min(out["oldest"] or d, d)
+    return out
+
+
 async def tiles(node_id: str, rng: tuple[str, str], include_cash: bool, include_fenix: bool) -> dict:
     cfg = await commerce.get_cfg(node_id)
     today = commerce.today()
@@ -469,12 +498,7 @@ async def tiles(node_id: str, rng: tuple[str, str], include_cash: bool, include_
             m = p.get("method", "eft") + ("_" + p["source"] if p.get("source") else "")
             by_method[m] = r2(by_method.get(m, 0.0) + p["amount"])
             fenix_due += (p.get("split") or {}).get("fenix_exworks_value", 0.0) or 0.0
-    links_unpaid = {"count": 0, "value": 0.0, "oldest": None}
-    async for pl in db.pay_links().find({"node_id": node_id, "status": {"$in": ["open", "sent"]}, "sent_at": {"$ne": None}}):
-        links_unpaid["count"] += 1
-        links_unpaid["value"] = r2(links_unpaid["value"] + pl["amount"])
-        d = pl["sent_at"].date().isoformat()
-        links_unpaid["oldest"] = min(links_unpaid["oldest"] or d, d)
+    links_unpaid = await pay_links_unpaid(node_id)
     cod_out = r2(sum(r["balance"] for r in rows if r["cod_outstanding"] and r["order_status"] == "open"))
     payments = {"by_method": by_method, "received": r2(sum(by_method.values())),
                 "pay_links_unpaid": links_unpaid, "cod_outstanding": cod_out}

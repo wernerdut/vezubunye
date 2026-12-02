@@ -2278,3 +2278,45 @@ async def test_note_on_the_delivery_note(client):
     assert dn2["note"] == "" and "NOTE" not in pdf_text((await c.get(f"/api/p/deliveries/{dn2['_id']}/pdf", headers=S["mx"])).content)
     assert (await c.put("/api/p/deliveries/nosuch/note", headers=S["mx"], json={"note": "x"})).status_code == 404
 
+
+
+
+async def test_unpaid_pay_links_count_only_what_still_owes(client):
+    """Pierre, 2 Dec 2026, on the morning report (38 unpaid pay links, R218,6k, against R55,4k
+    outstanding): "something is wrong with the unpaid links numbers". A sent link is counted only
+    while its invoice or proforma still owes money, at what it owes today, and once per invoice."""
+    c = client
+
+    async def links():
+        return (await ok(await c.get("/api/p/dashboard/tiles", headers=S["mx"])))["payments"]["pay_links_unpaid"]
+    base = await links()
+    cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={"name": "Link Count Test", "phone": "082 555 0560"}))
+    o = await ok(await c.post("/api/p/orders", headers=S["mx"], json={
+        "customer_id": cust["_id"], "collect": True, "lines": [{"tank_type": "W1000", "colour": "EMERALD", "qty": 1}]}))
+    inv = o["invoices"][0]
+    sent = datetime.utcnow()
+    for i in (1, 2):                                                    # the link was made twice
+        await db.pay_links().insert_one({"_id": f"pl-count-{i}", "node_id": "makulu", "invoice_id": inv["_id"], "quote_id": None,
+                                         "status": "sent", "sent_at": sent, "token": f"tokc{i}", "amount": inv["total"]})
+    one = await links()
+    assert one["count"] == base["count"] + 1 and one["value"] == round(base["value"] + inv["total"], 2)
+
+    # part paid by EFT: the link counts at what is still owed, not what it was made for
+    await ok(await c.post("/api/p/payments", headers=S["mx"], json={
+        "method": "eft", "amount": 500, "reference": "LINK-COUNT-1", "customer_id": cust["_id"],
+        "allocations": [{"invoice_id": inv["_id"], "amount": 500}]}))
+    part = await links()
+    assert part["count"] == base["count"] + 1 and part["value"] == round(base["value"] + inv["total"] - 500, 2)
+
+    # paid in full by EFT: the link is still "sent" in the data, and is no longer counted
+    await ok(await c.post("/api/p/payments", headers=S["mx"], json={
+        "method": "eft", "amount": inv["total"] - 500, "reference": "LINK-COUNT-2", "customer_id": cust["_id"],
+        "allocations": [{"invoice_id": inv["_id"], "amount": inv["total"] - 500}]}))
+    assert (await db.pay_links().find_one({"_id": "pl-count-1"}))["status"] == "sent"
+    assert await links() == base
+
+    # a link whose invoice is gone, or whose proforma was cancelled, is not counted either
+    await db.pay_links().insert_one({"_id": "pl-count-3", "node_id": "makulu", "invoice_id": "nosuch", "quote_id": None,
+                                     "status": "sent", "sent_at": sent, "token": "tokc3", "amount": 9999.0})
+    assert await links() == base
+    await db.pay_links().delete_many({"_id": {"$in": ["pl-count-1", "pl-count-2", "pl-count-3"]}})
