@@ -2320,3 +2320,39 @@ async def test_unpaid_pay_links_count_only_what_still_owes(client):
                                      "status": "sent", "sent_at": sent, "token": "tokc3", "amount": 9999.0})
     assert await links() == base
     await db.pay_links().delete_many({"_id": {"$in": ["pl-count-1", "pl-count-2", "pl-count-3"]}})
+
+
+async def test_the_10000_litre_tank_is_added_once(client):
+    """Steven, 30 Nov 2026: "Please add an option for 10k tanks". 180 kg, 2.3 m by 3.15 m, Emerald
+    Green only, trade R9,200 including VAT (R8,000 before VAT, Pierre 1 Dec), no retail price."""
+    c = client
+    import cleanup
+    import pricing
+    k = cleanup.TANK_10K
+    assert k["tank"]["weight_kg"] == 180 and k["tank"]["allowed_colours"] == ["EMERALD"] and k["price"] == 9200
+    assert round(k["price"] / 1.15, 2) == 8000.0
+    cfg0 = await db.node_config().find_one({"node_id": "makulu"})
+    trade0 = (await pricing.current_version("makulu", "trade"))["prices"]
+    retail0 = await pricing.current_version("makulu", "retail")
+    assert (await cleanup.add_tank_type("makx", {**k["tank"], "allowed_colours": ["NOPE"]}, "trade", 1.0))["skipped"] == "unknown colour NOPE"
+    r = await cleanup.add_tank_type(k["slug"], k["tank"], k["tier"], k["price"])
+    assert r["added"] == "W10000" and r["other_prices_kept"] == trade0
+    cfg = await db.node_config().find_one({"node_id": "makulu"})
+    assert [t["code"] for t in cfg["tank_types"]] == [t["code"] for t in cfg0["tank_types"]] + ["W10000"]
+    trade = (await pricing.current_version("makulu", "trade"))["prices"]
+    assert trade["W10000"] == {"A": 9200.0} and {x: trade[x] for x in trade0} == trade0
+    assert (await pricing.current_version("makulu", "retail"))["_id"] == retail0["_id"]          # retail untouched
+    assert "already" in (await cleanup.add_tank_type(k["slug"], k["tank"], k["tier"], k["price"]))["skipped"]
+
+    # on an order: a trade customer gets R9,200, Emerald only, and a retail customer has no list price
+    tr = await ok(await c.post("/api/p/customers", headers=S["mx"], json={"name": "Ten K Trade", "phone": "082 555 0561", "price_tier": "trade"}))
+    o = await ok(await c.post("/api/p/orders", headers=S["mx"], json={
+        "customer_id": tr["_id"], "collect": True, "lines": [{"tank_type": "W10000", "colour": "EMERALD", "qty": 1}]}))
+    assert o["total"] == 9200.0
+    bad = await c.post("/api/p/orders", headers=S["mx"], json={
+        "customer_id": tr["_id"], "collect": True, "lines": [{"tank_type": "W10000", "colour": "GREY", "qty": 1}]})
+    assert bad.status_code == 400
+    rt = await ok(await c.post("/api/p/customers", headers=S["mx"], json={"name": "Ten K Retail", "phone": "082 555 0562"}))
+    no = await c.post("/api/p/orders", headers=S["mx"], json={
+        "customer_id": rt["_id"], "collect": True, "lines": [{"tank_type": "W10000", "colour": "EMERALD", "qty": 1}]})
+    assert no.status_code == 400 and "No list price for 10,000 L water" in no.json()["detail"]

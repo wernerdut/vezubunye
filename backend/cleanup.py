@@ -476,10 +476,64 @@ async def accounts_email(slug: str, email: str) -> dict:
     return {"before": before, "after": after, "payment_list": cfg.get("payment_notify_emails") or []}
 
 
+TANK_10K = {
+    "key": "tank-w10000-makx-v1", "slug": "makx", "tier": "trade", "price": 9200.0,
+    "tank": {"code": "W10000", "name": "10,000 L water", "kind": "water", "capacity_l": 10000,
+             "diameter_mm": 2300, "height_mm": 3150, "weight_kg": 180.0, "lid_weight_kg": 0.0,
+             "ex_works_price": 0.0, "allowed_colours": ["EMERALD"], "active": True},
+}
+
+
+async def add_tank_type(slug: str, tank: dict, tier: str, price: float) -> dict:
+    """Steven, 30 Nov 2026: "Please add an option for 10k tanks". His details: 180 kg, 2.3 m
+    diameter, 3.15 m high, test stock, not sold retail. Werner: Emerald Green only. Pierre, 1 Dec,
+    after talking the price through with Steven: R8,000 before VAT, so R9,200 including VAT, "please
+    load the product at that on Makx". A new tank type is added on the Fenix side because its weight
+    is the powder a tank uses. It gets a trade price and no retail price, so a retail order for it
+    is refused unless it is priced by hand. Once: the tank type is not added twice, and a price
+    changed in Settings afterwards is not put back."""
+    import commerce
+    import pricing
+    node = await db.nodes().find_one({"slug": slug})
+    if not node:
+        return {"skipped": f"no node {slug}"}
+    nid = node["node_id"]
+    cfg = await db.node_config().find_one({"node_id": nid}) or {}
+    types = cfg.get("tank_types") or []
+    if any(t["code"] == tank["code"] for t in types):
+        return {"skipped": f"{tank['code']} is already a tank type"}
+    colours = {c["code"] for c in cfg.get("colours") or []}
+    missing = [c for c in tank["allowed_colours"] if c not in colours]
+    if missing:
+        return {"skipped": f"unknown colour {', '.join(missing)}"}
+    if tier not in {t["code"] for t in cfg.get("price_tiers") or []}:
+        return {"skipped": f"no price tier {tier}"}
+    cur = await pricing.current_version(nid, tier)                  # read everything before writing anything
+    prices = {k: dict(v) for k, v in ((cur or {}).get("prices") or {}).items()}
+    prices[tank["code"]] = {"A": price}
+    await db.node_config().update_one({"node_id": nid}, {"$set": {"tank_types": [*types, dict(tank)],
+                                                                    "updated_at": datetime.utcnow()}})
+    await audit.log(SYSTEM, nid, "update", "node_config", cfg.get("_id"),
+                    before={"tank_types": [t["code"] for t in types]},
+                    after={"tank_types": [t["code"] for t in types] + [tank["code"]], "added": dict(tank)})
+    v = await pricing.new_version(nid, tier, commerce.today(), prices, SYSTEM)
+    return {"added": tank["code"], "tank_types": [t["code"] for t in types] + [tank["code"]],
+            "tier": tier, "price": price, "price_list_version": v["version"],
+            "other_prices_kept": {k: p for k, p in prices.items() if k != tank["code"]}}
+
+
 async def background():
     """Slow one-offs (calls to Xero per invoice, voids with their sweeps) run after startup, so
     the health check is not held up: doing them inside startup failed a deploy on 13 Nov 2026
     and again on 16 Nov 2026."""
+    try:
+        if not await backups().find_one({"_id": TANK_10K["key"]}):
+            r = await add_tank_type(TANK_10K["slug"], TANK_10K["tank"], TANK_10K["tier"], TANK_10K["price"])
+            if "added" in r or "already" in str(r.get("skipped")):
+                await backups().insert_one({"_id": TANK_10K["key"], "at": datetime.utcnow(), "summary": r, "docs": {}})
+            print(f"cleanup background: {{'add_tank_type': {r}}}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"cleanup background: add_tank_type failed: {str(getattr(e, 'message', e))[:300]}", flush=True)
     try:
         if not await backups().find_one({"_id": ACCOUNTS_EMAIL["key"]}):
             r = await accounts_email(ACCOUNTS_EMAIL["slug"], ACCOUNTS_EMAIL["email"])
