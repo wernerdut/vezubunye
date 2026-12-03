@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import commerce
 import db
+import maps
 import pricing
 import recon
 from corrections import ACTIVE
@@ -100,6 +101,80 @@ async def order_rows(node_id: str) -> list[dict]:
             "_dn_status": [d.get("delivery_status") for d in active_dns],
         })
     return rows
+
+
+async def picking_slip(node_id: str, cfg: dict, order_ids: list[str]) -> dict:
+    """One picking slip for the orders picked on the board (Steven, 3 Dec 2026: "nominate orders
+    and Makx can supply me an total picking slip ... the order numbers, stock and delivery
+    address Printable"). Per order: the tanks that still have to leave the yard and where they
+    go. On top: the same tanks added up, against what is in stock.
+
+    To pick = not yet on a delivery note, plus tanks on a delivery note that is scheduled but
+    has not left. Tanks on the road or delivered are not picked again. A scheduled delivery
+    note takes its tanks out of the stock figure only when it goes out; one that has already
+    taken them (written before that rule) has them added back, so "in stock" is what should be
+    standing in the yard for this slip."""
+    ids = list(dict.fromkeys(str(i) for i in (order_ids or []) if i))
+    b = await commerce.load_order_bundle(node_id, ids)
+    by_id = {o["_id"]: o for o in b["orders"]}
+    custs = {c["_id"]: c async for c in db.customers().find(
+        {"_id": {"$in": [o.get("customer_id") for o in by_id.values() if o.get("customer_id")]}})}
+    store = await recon.fg_warehouse(node_id, cfg=cfg)
+    orders, skipped, tot = [], [], {}
+    for oid in ids:
+        o = by_id.get(oid)
+        if not o:
+            continue
+        dns = b["dns"].get(oid, [])
+        s = commerce.summarise(o, dns, b["invoices"].get(oid, []), cfg, b["links"].get(oid))
+        number = o.get("order_number") or o.get("display_number") or ""
+        sched_dns = [d for d in dns if not d.get("void") and d.get("delivery_status") == "scheduled"]
+        sched: dict = {}
+        booked_out: dict = {}
+        for d in sched_dns:
+            for ln in d["lines"]:
+                lid = ln.get("order_line_id")
+                sched[lid] = sched.get(lid, 0) + ln["quantity"]
+                if d.get("stock_out", True):
+                    booked_out[lid] = booked_out.get(lid, 0) + ln["quantity"]
+        lines = []
+        for l in s["lines"]:
+            if not commerce.is_tank(l):
+                continue
+            on_dn = sched.get(l["line_id"], 0)
+            qty = (l.get("qty_remaining", 0) if s["order_status"] == "open" else 0) + on_dn
+            if qty <= 0:
+                continue
+            lines.append({"tank_type": l["tank_type"], "colour": l.get("colour") or "", "grade": l.get("grade", "A"),
+                          "label": commerce.line_label(cfg, l), "qty": qty})
+            k = (l["tank_type"], l.get("colour") or "", l.get("grade", "A"))
+            t = tot.setdefault(k, {"tank_type": k[0], "colour": k[1], "grade": k[2],
+                                   "label": commerce.line_label(cfg, l), "qty": 0, "_sched": 0})
+            t["qty"] += qty
+            t["_sched"] += booked_out.get(l["line_id"], 0)
+        if not lines:
+            skipped.append(number)
+            continue
+        cust = custs.get(o.get("customer_id")) or {}
+        site = None if o.get("collect") else maps.shown_site(o.get("site"), cust)
+        site = site or {}
+        orders.append({
+            "_id": oid, "order_number": number, "customer": o["customer_name"],
+            "customer_ref": o.get("customer_ref") or "", "phone": cust.get("phone") or "",
+            "contact_person": cust.get("contact_person") or "", "collect": bool(o.get("collect")),
+            "site": site.get("label", ""), "address": site.get("address", ""), "town": site.get("town", ""),
+            "site_contact": " ".join(x for x in (site.get("contact_name"), site.get("contact_phone")) if x),
+            "directions": site.get("directions") or "", "requested_date": o.get("requested_date"),
+            "delivery_notes": [{"dn_number": d["dn_number"], "planned_date": d.get("planned_date"),
+                                "note": d.get("note") or ""} for d in sched_dns],
+            "lines": lines, "tanks": sum(l["qty"] for l in lines)})
+    totals = []
+    for k in sorted(tot):
+        t = tot[k]
+        in_stock = store.get(recon.fg_key(cfg, k[0], k[2], k[1]), 0) + t.pop("_sched")
+        totals.append({**t, "in_stock": in_stock, "short": max(0, t["qty"] - in_stock)})
+    return {"date": commerce.today(), "orders": orders, "totals": totals,
+            "tanks": sum(t["qty"] for t in totals), "skipped": skipped}
 
 
 async def delivery_rows(node_id: str) -> list[dict]:

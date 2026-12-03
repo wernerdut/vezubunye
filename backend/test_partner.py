@@ -2356,3 +2356,89 @@ async def test_the_10000_litre_tank_is_added_once(client):
     no = await c.post("/api/p/orders", headers=S["mx"], json={
         "customer_id": rt["_id"], "collect": True, "lines": [{"tank_type": "W10000", "colour": "EMERALD", "qty": 1}]})
     assert no.status_code == 400 and "No list price for 10,000 L water" in no.json()["detail"]
+
+
+async def test_picking_slip_for_the_orders_picked_on_the_board(client):
+    """Steven, 3 Dec 2026: "create an option were I can nominate orders and Makx can supply me an
+    total picking slip. The picking slip should have the order numbers, stock and delivery
+    address Printable." Per order: the tanks that still have to leave the yard and the address.
+    On top: the tanks added up, against stock. Tanks on the road or delivered are not picked
+    again; a scheduled delivery note still is, and its tanks still count as in the yard."""
+    c = client
+    import commerce
+    cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={
+        "name": "Pick Slip Test", "phone": "082 555 0563", "billing_address": "7 Kudu Street, Malmesbury",
+        "sites": [{"label": "Main", "lat": -33.46, "lng": 18.73},
+                  {"label": "Farm", "address": "Plaas Uitkyk, R45", "town": "Riebeek-Kasteel",
+                   "contact_name": "Jan", "contact_phone": "083 555 0111"}]}))
+    await db.customers().update_one({"_id": cust["_id"]}, {"$set": {"sites.0.address": ""}})   # Main only pinned
+    main, farm = cust["sites"]
+
+    async def order(lines, **kw):
+        o = await ok(await c.post("/api/p/orders", headers=S["mx"], json={"customer_id": cust["_id"], "lines": lines, **kw}))
+        inv = o["invoices"][0]
+        await webhook(c, "makulu", f"pay_pick_{o['_id']}", inv["total"], {"invoice_id": inv["_id"]})
+        return o
+
+    async def stock_of(tank, colour):
+        fg = (await ok(await c.get("/api/p/stock", headers=S["mx"])))["finished_goods"]
+        return next((x["on_hand"] for x in fg if (x["tank_type"], x["colour"], x["grade"]) == (tank, colour, "A")), 0)
+
+    async def slip(*orders):
+        return await ok(await c.post("/api/p/dashboard/picking-slip", headers=S["mx"], json={"order_ids": [o["_id"] for o in orders]}))
+
+    await db.finished_goods().insert_one({"_id": "pick_slip_stock", "node_id": "makulu", "date": today(), "type": "booked",
+                                          "tank_type": "W1000", "colour": "EMERALD", "grade": "A", "quantity": 4})
+    w1000 = await stock_of("W1000", "EMERALD")
+    assert w1000 >= 4
+    a = await order([{"tank_type": "W1000", "colour": "EMERALD", "qty": 2}], site_id=main["site_id"], customer_ref="PO 77")
+    b = await order([{"tank_type": "W1000", "colour": "EMERALD", "qty": 3}], site_id=farm["site_id"])
+    k = await order([{"tank_type": "W1000", "colour": "EMERALD", "qty": 1}], collect=True)
+
+    s = await slip(a, b, k)
+    assert [o["order_number"] for o in s["orders"]] == [a["order_number"], b["order_number"], k["order_number"]]
+    sa, sb, sk = s["orders"]
+    assert sa["site"] == "Main" and sa["address"] == "7 Kudu Street, Malmesbury" and sa["customer_ref"] == "PO 77"
+    assert sa["customer"] == "Pick Slip Test" and sa["phone"] == "+27825550563" and sa["tanks"] == 2
+    assert sb["address"] == "Plaas Uitkyk, R45" and sb["town"] == "Riebeek-Kasteel" and sb["site_contact"] == "Jan 083 555 0111"
+    assert sk["collect"] and sk["address"] == "" and sk["site"] == ""
+    assert sb["lines"][0]["qty"] == 3 and (sb["lines"][0]["tank_type"], sb["lines"][0]["colour"]) == ("W1000", "EMERALD")
+    assert "1" in sb["lines"][0]["label"] and sb["lines"][0]["label"] == commerce.line_label(
+        await db.node_config().find_one({"node_id": "makulu"}), {"tank_type": "W1000", "colour": "EMERALD"})
+    assert s["tanks"] == 6 and len(s["totals"]) == 1 and s["skipped"] == []
+    t = s["totals"][0]
+    assert (t["tank_type"], t["colour"], t["qty"], t["in_stock"]) == ("W1000", "EMERALD", 6, w1000)
+    assert t["short"] == max(0, 6 - w1000)
+
+    # one of B's tanks is scheduled: still to pick, with its delivery note; the yard count is unchanged
+    line_b = b["order_lines"][0]["line_id"]
+    dn = await ok(await c.post(f"/api/p/orders/{b['_id']}/deliveries", headers=S["mx"], json={
+        "lines": [{"order_line_id": line_b, "quantity": 1}], "planned_date": today(), "note": "Gate 4"}))
+    assert await stock_of("W1000", "EMERALD") == w1000            # leaves the stock figure when it goes out
+    s = await slip(a, b, k)
+    assert s["tanks"] == 6 and s["totals"][0]["in_stock"] == w1000
+    # a scheduled note that already took its tank out of stock: the tank is added back, it is still in the yard
+    await db.finished_goods().insert_one({"_id": "pick_slip_out", "node_id": "makulu", "date": today(), "type": "dispatched",
+                                          "tank_type": "W1000", "colour": "EMERALD", "grade": "A", "quantity": 1, "reference": dn["_id"]})
+    await db.delivery_notes().update_one({"_id": dn["_id"]}, {"$set": {"stock_out": True}})
+    assert await stock_of("W1000", "EMERALD") == w1000 - 1
+    assert (await slip(a, b, k))["totals"][0]["in_stock"] == w1000
+    assert s["orders"][1]["delivery_notes"] == [{"dn_number": dn["dn_number"], "planned_date": today(), "note": "Gate 4"}]
+
+    # it leaves on the truck: no longer picked. Only what is left of B stays on the slip
+    await ok(await c.post(f"/api/p/deliveries/{dn['_id']}/status", headers=S["mx"], json={"status": "out_for_delivery"}))
+    s = await slip(b)
+    assert s["tanks"] == 2 and s["orders"][0]["delivery_notes"] == [] and s["totals"][0]["in_stock"] == w1000 - 1
+
+    # short of stock shows; an order with nothing left is named, not printed
+    big = await order([{"tank_type": "W1000", "colour": "EMERALD", "qty": w1000 + 5}], collect=True)
+    s = await slip(big)
+    assert s["totals"][0]["short"] == 6 and s["totals"][0]["in_stock"] == w1000 - 1
+    await ok(await c.post(f"/api/p/orders/{big['_id']}/cancel", headers=S["mx"], json={"reason": "test"}))
+    s = await slip(big, a)
+    assert s["skipped"] == [big["order_number"]] and [o["order_number"] for o in s["orders"]] == [a["order_number"]]
+
+    # nothing ticked, another node's order, no login
+    assert (await c.post("/api/p/dashboard/picking-slip", headers=S["mx"], json={"order_ids": []})).status_code == 400
+    assert (await slip({"_id": "nosuch"}))["orders"] == []
+    assert (await c.post("/api/p/dashboard/picking-slip", json={"order_ids": [a["_id"]]})).status_code == 401

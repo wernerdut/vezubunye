@@ -1309,6 +1309,19 @@ async def board_rows(kind: str, filters: str = "{}", sort: str = "{}", user: dic
     return wall({"rows": board.public(rows), "totals": board.totals(kind, rows)}, cfg, user["role"])
 
 
+@router.post("/dashboard/picking-slip")
+async def picking_slip(body: dict, user: dict = Depends(current_partner)):
+    """The picking slip for the orders ticked on the board: tanks to pick per order with the
+    delivery address, and the total per tank against stock. Reads only; nothing is saved."""
+    node, cfg = await ctx(user)
+    ids = body.get("order_ids")
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "Tick the orders for the picking slip first.")
+    if len(ids) > 200:
+        raise HTTPException(400, "That is too many orders for one picking slip.")
+    return await board.picking_slip(node["node_id"], cfg, ids)
+
+
 @router.get("/dashboard/views")
 async def views(user: dict = Depends(current_partner)):
     return await board.views(user["node_id"], user["email"])

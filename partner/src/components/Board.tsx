@@ -1,10 +1,11 @@
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Columns3, Download, Filter, Search, Star, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Filter, Search, Star, X } from 'lucide-react'
 import { Fragment, ReactNode, useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, downloadCsv, errMsg } from '../api'
 import { lineLabel, useApp } from '../lib/ctx'
 import { date, label, money, money0, today } from '../lib/format'
 import { MarkCollected, MarkDelivered, PayLinkModal, RecordPayment, ScheduleDelivery, sendToDriver, ShareModal } from './Actions'
+import PickingSlip from './PickingSlip'
 import { Chip, Empty, ErrorBox, SiteText, Spinner, Status } from './ui'
 
 export type Kind = 'orders' | 'deliveries' | 'invoices'
@@ -116,6 +117,15 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
   const [expanded, setExpanded] = useState<string | null>(null)
   const [modal, setModal] = useState<ReactNode>(null)
   const [err, setErr] = useState<string | null>(null)
+  // Orders ticked for one picking slip (Steven, 3 Dec 2026). Kept while he searches and filters,
+  // so orders from different views can go on the same slip; in the order they are ticked.
+  const [picked, setPicked] = useState<string[]>([])
+  const canPick = kind === 'orders' && !readOnlyBase
+  const pickable = (r: any) => r.order_status === 'open'
+  const togglePick = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
+  const shownPickable = canPick ? (rows || []).filter(pickable).map((r) => r._id) : []
+  const allPicked = shownPickable.length > 0 && shownPickable.every((id) => picked.includes(id))
+  const toggleAll = () => setPicked((p) => (allPicked ? p.filter((id) => !shownPickable.includes(id)) : [...p, ...shownPickable.filter((id) => !p.includes(id))]))
 
   const load = useCallback(async () => {
     setErr(null)
@@ -248,6 +258,10 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
         </div>
         <button className="btn-ghost btn-sm" onClick={() => setShowFilters(!showFilters)}><Filter size={14} /> Filters</button>
         <button className="btn-ghost btn-sm hidden sm:inline-flex" onClick={() => setShowCols(!showCols)}><Columns3 size={14} /> Columns</button>
+        {canPick && picked.length > 0 && <>
+          <button className="btn-primary btn-sm" onClick={() => setModal(<PickingSlip orderIds={picked} onClose={() => setModal(null)} />)}><ClipboardCheck size={14} /> Picking slip ({picked.length})</button>
+          <button className="btn-ghost btn-sm" onClick={() => setPicked([])}>Untick all</button>
+        </>}
         {!readOnlyBase && <button className="btn-ghost btn-sm" onClick={saveView}><Star size={14} /> Save view</button>}
         <button className="btn-ghost btn-sm" onClick={() => downloadCsv(`${base}/board/${kind}.csv?filters=${encodeURIComponent(JSON.stringify(filters))}&sort=${encodeURIComponent(JSON.stringify(sort))}`, `${kind}-${today()}.csv`)}><Download size={14} /> CSV</button>
       </div>
@@ -332,6 +346,8 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
             <table className="min-w-full">
               <thead className="border-b bg-gray-50">
                 <tr>
+                  {canPick && <th className="w-8 pl-3"><input type="checkbox" checked={allPicked} disabled={shownPickable.length === 0} onChange={toggleAll}
+                    title="Tick all the orders shown, for a picking slip" aria-label="Tick all the orders shown, for a picking slip" /></th>}
                   {kind === 'orders' && <th className="w-8" />}
                   {cols.map((c) => (
                     <th key={c.key} className={`th ${c.align === 'right' ? 'text-right' : ''} ${c.sortable === false ? '' : 'cursor-pointer select-none hover:text-gray-900'}`}
@@ -346,6 +362,12 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
                 {rows.map((r) => (
                   <Fragment key={r._id}>
                     <tr className="cursor-pointer border-b hover:bg-gray-50" onClick={() => open(r)}>
+                      {canPick && (
+                        <td className="pl-3" onClick={(e) => e.stopPropagation()}>
+                          {pickable(r) && <input type="checkbox" checked={picked.includes(r._id)} onChange={() => togglePick(r._id)}
+                            title="Tick for the picking slip" aria-label={`Tick ${r.order_number} for the picking slip`} />}
+                        </td>
+                      )}
                       {kind === 'orders' && (
                         <td className="pl-2" onClick={(e) => { e.stopPropagation(); setExpanded(expanded === r._id ? null : r._id) }}>
                           {expanded === r._id ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
@@ -353,12 +375,13 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
                       )}
                       {cols.map((c) => <td key={c.key} className={`td ${c.align === 'right' ? 'text-right tabular-nums' : ''}`}>{c.render(r)}</td>)}
                     </tr>
-                    {expanded === r._id && <tr className="border-b bg-gray-50/60"><td colSpan={cols.length + 1}>{expandRow(r)}</td></tr>}
+                    {expanded === r._id && <tr className="border-b bg-gray-50/60"><td colSpan={cols.length + (canPick ? 2 : 1)}>{expandRow(r)}</td></tr>}
                   </Fragment>
                 ))}
               </tbody>
               <tfoot className="bg-gray-50 font-semibold">
                 <tr>
+                  {canPick && <td />}
                   {kind === 'orders' && <td />}
                   {cols.map((c, i) => (
                     <td key={c.key} className={`td ${c.align === 'right' ? 'text-right tabular-nums' : ''}`}>
@@ -386,6 +409,11 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
                       <span className="text-xs text-gray-500">{r.delivered_label}</span>
                       <span className="ml-auto text-xs font-semibold text-brand-primary">{r.next_action?.label}</span>
                     </div>
+                    {canPick && pickable(r) && (
+                      <label className="mt-2 flex items-center gap-2 text-xs font-semibold text-gray-600" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={picked.includes(r._id)} onChange={() => togglePick(r._id)} /> On the picking slip
+                      </label>
+                    )}
                     {r.order_status === 'open' && !readOnlyBase && <div className="mt-2">{actions(r)}</div>}
                   </>
                 ) : kind === 'deliveries' ? (
