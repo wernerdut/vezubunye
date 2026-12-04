@@ -21,6 +21,7 @@ from fastapi import APIRouter, Header, HTTPException
 import board
 import commerce
 import db
+import recon
 import reports
 
 router = APIRouter(prefix="/api/service", tags=["service"])
@@ -76,6 +77,16 @@ async def production(node_id: str, cfg: dict, today: str) -> dict:
     }
 
 
+async def stock(node_id: str, cfg: dict) -> dict:
+    """Finished tanks in the store today: what was booked in and has not gone out,
+    the same count as "on hand" on the partner Stock page, added up over every
+    type and colour. Tanks still on the factory floor are not in it."""
+    by_grade: dict = {}
+    for key, qty in (await recon.fg_warehouse(node_id, cfg=cfg)).items():
+        by_grade[key[-1]] = by_grade.get(key[-1], 0) + qty
+    return {"tanks": sum(by_grade.values()), "a": by_grade.get("A", 0), "b": by_grade.get("B", 0)}
+
+
 @router.get("/nodes/{slug}/summary")
 async def node_summary(slug: str, x_service_key: str | None = Header(default=None)):
     _check_key(x_service_key)
@@ -101,14 +112,18 @@ async def node_summary(slug: str, x_service_key: str | None = Header(default=Non
 
     # The three parts do not depend on each other, and each is a string of
     # database reads: run them side by side so the caller waits once, not three times.
-    week_m, month_m, prod = await asyncio.gather(money("week"), money("month"), production(node_id, cfg, today))
+    week_m, month_m, last_m, prod, in_stock = await asyncio.gather(
+        money("week"), money("month"), money("last_month"), production(node_id, cfg, today), stock(node_id, cfg))
     now = month_m.pop("_tiles")
     week_m.pop("_tiles")
+    last_m.pop("_tiles")
     return {
         "node": {"slug": slug, "node_id": node_id, "name": node.get("name")},
         "as_of": today,
         "production": prod,
-        "money": {"week": week_m, "month": month_m},
+        # last_month is the whole of last month, for the morning report to set this month against
+        "money": {"week": week_m, "month": month_m, "last_month": last_m},
+        "stock": in_stock,
         # Standing positions, the same whatever the period.
         "open": {
             "quotes": now["quotes"],

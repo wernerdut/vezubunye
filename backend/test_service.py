@@ -54,6 +54,13 @@ async def test_summary(client):
         m = d["money"][period]
         assert {"invoiced", "received", "received_by_method"} <= set(m)
     assert d["production"]["week"]["from"] <= d["as_of"] == d["production"]["week"]["to"]
+    # the whole of last month, to set this month against
+    last = d["money"]["last_month"]
+    assert {"invoiced", "received"} <= set(last) and "_tiles" not in last
+    assert last["from"][8:] == "01" and last["to"] < d["money"]["month"]["from"]
+    # finished tanks in the store today, the same count as the partner Stock page
+    assert set(d["stock"]) == {"tanks", "a", "b"}
+    assert d["stock"]["tanks"] == d["stock"]["a"] + d["stock"]["b"]
     assert {"quotes", "to_deliver", "outstanding", "overdue", "aging", "pay_links_unpaid", "cod_outstanding"} <= set(d["open"])
     assert "_tiles" not in d["money"]["month"]
 
