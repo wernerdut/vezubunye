@@ -2442,3 +2442,41 @@ async def test_picking_slip_for_the_orders_picked_on_the_board(client):
     assert (await c.post("/api/p/dashboard/picking-slip", headers=S["mx"], json={"order_ids": []})).status_code == 400
     assert (await slip({"_id": "nosuch"}))["orders"] == []
     assert (await c.post("/api/p/dashboard/picking-slip", json={"order_ids": [a["_id"]]})).status_code == 401
+
+
+async def test_customer_contact_details_on_the_orders_board(client):
+    """Steven, 9 Dec 2026: "please add customers contact detail to dashboard". Each order on the
+    board carries the customer's phone as it is dialled, the contact person when that is someone
+    else, the email, and the contact at the delivery site. The board is searched by phone, and
+    the CSV has the details too. They follow the customer: a changed number shows on old orders."""
+    c = client
+    cust = await ok(await c.post("/api/p/customers", headers=S["mx"], json={
+        "name": "Board Contact Test", "phone": "082 555 0564", "contact_person": "Lerato", "email": "lerato@example.com",
+        "sites": [{"label": "Yard", "address": "3 Test Lane", "town": "Paarl", "contact_name": "Sipho", "contact_phone": "083 555 0112"}]}))
+    solo = await ok(await c.post("/api/p/customers", headers=S["mx"], json={
+        "name": "Solo Contact Test", "phone": "082 555 0565", "contact_person": "solo contact test"}))
+    o = await ok(await c.post("/api/p/orders", headers=S["mx"], json={
+        "customer_id": cust["_id"], "site_id": cust["sites"][0]["site_id"], "lines": [{"tank_type": "W1000", "colour": "EMERALD", "qty": 1}]}))
+    o2 = await ok(await c.post("/api/p/orders", headers=S["mx"], json={
+        "customer_id": solo["_id"], "collect": True, "lines": [{"tank_type": "W1000", "colour": "EMERALD", "qty": 1}]}))
+
+    async def rows(q=None):
+        f = json.dumps({"q": q} if q else {})
+        return {r["_id"]: r for r in (await ok(await c.get("/api/p/dashboard/board/orders", headers=S["mx"], params={"filters": f})))["rows"]}
+
+    r = (await rows())[o["_id"]]
+    assert (r["phone"], r["contact_person"], r["email"], r["site_contact"]) == ("082 555 0564", "Lerato", "lerato@example.com", "Sipho 083 555 0112")
+    r2 = (await rows())[o2["_id"]]
+    assert (r2["phone"], r2["contact_person"], r2["site_contact"]) == ("082 555 0565", "", "")     # the customer himself: not named twice
+
+    # found by the number however it is typed, and by the contact person
+    for q in ("082 555 0564", "0825550564", "+27825550564", "lerato", "sipho"):
+        assert list(await rows(q)) == [o["_id"]], q
+    csv_text = (await c.get("/api/p/dashboard/board/orders.csv", headers=S["mx"])).text
+    head = csv_text.splitlines()[0].split(",")
+    assert head[2:6] == ["customer", "phone", "contact_person", "email"]
+    assert "Board Contact Test,082 555 0564,Lerato,lerato@example.com" in csv_text
+
+    # the number is changed on the customer: the order shows the new one
+    await db.customers().update_one({"_id": cust["_id"]}, {"$set": {"phone": "+27825550566"}})
+    assert (await rows())[o["_id"]]["phone"] == "082 555 0566"

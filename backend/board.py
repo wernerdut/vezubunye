@@ -14,6 +14,7 @@ from uuid import uuid4
 import commerce
 import db
 import maps
+import partner_pdf
 import pricing
 import recon
 from corrections import ACTIVE
@@ -54,18 +55,29 @@ def _pinned(site: dict | None) -> bool | None:
 async def order_rows(node_id: str) -> list[dict]:
     cfg = await commerce.get_cfg(node_id)
     b = await commerce.load_order_bundle(node_id)
+    # the customer's contact details on the board (Steven, 9 Dec 2026: "please add customers
+    # contact detail to dashboard"): as they are on the customer today, not as at the order
+    custs = {c["_id"]: c async for c in db.customers().find(
+        {"node_id": node_id}, {"phone": 1, "contact_person": 1, "email": 1})}
     rows = []
     for o in b["orders"]:
         dns = b["dns"].get(o["_id"], [])
         invs = b["invoices"].get(o["_id"], [])
         s = commerce.summarise(o, dns, invs, cfg, b["links"].get(o["_id"]))
         site = o.get("site") or {}
+        cust = custs.get(o.get("customer_id")) or {}
+        phone = partner_pdf._tel(cust.get("phone"))
+        person = (cust.get("contact_person") or "").strip()
+        person = "" if person.lower() == (o["customer_name"] or "").strip().lower() else person
+        site_contact = " ".join(x for x in (site.get("contact_name"), partner_pdf._tel(site.get("contact_phone"))) if x)
         tank_lines = [l for l in s["lines"] if commerce.is_tank(l)]
         active_dns = [d for d in dns if not d.get("void")]
         rows.append({
             "_id": o["_id"], "order_number": o.get("order_number") or o.get("display_number") or "",
             "legacy": o.get("legacy", False), "date": o["date"], "customer_id": o.get("customer_id"),
-            "customer": o["customer_name"], "site": site.get("label", ""), "town": site.get("town", ""),
+            "customer": o["customer_name"], "phone": phone, "contact_person": person,
+            "email": cust.get("email") or "", "site_contact": site_contact,
+            "site": site.get("label", ""), "town": site.get("town", ""),
             "address": site.get("address", ""), "pinned": _pinned(site), "collect": bool(o.get("collect")),
             "requested_date": o.get("requested_date"), "value": s["value"], "invoiced": s["invoiced"],
             "paid": s["paid"], "balance": s["balance"], "payment_status": s["payment_status"],
@@ -95,7 +107,9 @@ async def order_rows(node_id: str) -> list[dict]:
                              for i in invs],
             },
             "_search": " ".join(filter(None, [o.get("order_number"), o.get("quote_number"), o["customer_name"],
-                                              o.get("customer_ref"), site.get("label"), site.get("town"), site.get("address")]
+                                              o.get("customer_ref"), site.get("label"), site.get("town"), site.get("address"),
+                                              phone, phone.replace(" ", ""), cust.get("phone"), person,
+                                              cust.get("email"), site_contact]
                                        + [d["dn_number"] for d in dns] + [i["display_number"] for i in invs])).lower(),
             "_dn_planned": [d.get("planned_date") for d in active_dns],
             "_dn_status": [d.get("delivery_status") for d in active_dns],
@@ -335,7 +349,8 @@ def public(rows: list[dict]) -> list[dict]:
 
 
 CSV_COLS = {
-    "orders": ["order_number", "date", "customer", "site", "town", "requested_date", "value", "invoiced",
+    "orders": ["order_number", "date", "customer", "phone", "contact_person", "email", "site", "town",
+               "requested_date", "value", "invoiced",
                "paid", "balance", "payment_status", "overdue", "delivery_status", "delivered_label", "basis",
                "methods", "age_days", "next_action"],
     "deliveries": ["dn_number", "order_number", "customer", "site", "town", "planned_date", "driver",

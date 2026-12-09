@@ -18,6 +18,14 @@ const ORDER_COLS: Col[] = [
   { key: 'order_number', label: 'Order', render: (r) => <span className="font-semibold text-brand-dark">{r.order_number}</span>, always: true },
   { key: 'date', label: 'Date', render: (r) => date(r.date) },
   { key: 'customer', label: 'Customer', render: (r) => <span className="font-medium">{r.customer}</span>, always: true },
+  // The customer's number on the board (Steven, 9 Dec 2026): phone, the contact person when it
+  // is someone other than the customer, and the contact at the delivery site when there is one.
+  { key: 'phone', label: 'Contact', sortable: false, render: (r) => (
+    <span className="block text-gray-700">
+      <span className="block whitespace-nowrap tabular-nums">{r.phone || <span className="text-gray-400">No number</span>}</span>
+      {r.contact_person && <span className="block text-xs text-gray-500">{r.contact_person}</span>}
+      {r.site_contact && <span className="block text-xs text-gray-500">Site: {r.site_contact}</span>}
+    </span>) },
   { key: 'site', label: 'Site', render: (r) => <span className="text-gray-600"><SiteText label={r.site} address={r.address} town={r.town} pinned={r.pinned} /></span> },
   { key: 'requested_date', label: 'Requested', render: (r) => date(r.requested_date) },
   { key: 'value', label: 'Value', render: (r) => money(r.value), align: 'right' },
@@ -254,7 +262,7 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
         )}
         <div className="relative min-w-[180px] flex-1">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input className="input pl-9" placeholder="Search number, customer, site" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="input pl-9" placeholder="Search number, customer, phone, site" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         <button className="btn-ghost btn-sm" onClick={() => setShowFilters(!showFilters)}><Filter size={14} /> Filters</button>
         <button className="btn-ghost btn-sm hidden sm:inline-flex" onClick={() => setShowCols(!showCols)}><Columns3 size={14} /> Columns</button>
@@ -400,6 +408,7 @@ export default function Board({ kind, filters, setFilters, sort, setSort, onKind
                   <>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0"><div className="font-semibold text-brand-dark">{r.order_number} · {r.customer}</div>
+                        {(r.phone || r.contact_person) && <div className="text-xs text-gray-600">{[r.phone, r.contact_person].filter(Boolean).join(' · ')}</div>}
                         <div className="text-xs text-gray-500"><SiteText address={r.address} town={r.town} label={r.address || r.town ? undefined : r.site} pinned={r.pinned} /> · {date(r.date)} · {r.age_days}d</div></div>
                       <div className="text-right"><div className="font-bold tabular-nums">{money0(r.value)}</div>
                         {r.balance > 1 && <div className="text-xs text-gray-500">due {money0(r.balance)}</div>}</div>
